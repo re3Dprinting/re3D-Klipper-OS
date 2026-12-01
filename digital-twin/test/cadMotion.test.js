@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { estimatePrinterXY, interpolateCadPose, mapCadPose, mapCalibratedXY, mapLiveCadPose, offsetCadPreviewTarget } from '../src/lib/cadMotion.js'
+
+const volume = { x: 590, y: 600, z: 600 }
+
+test('simulated XYZ travels from the near limits to the far limits of the CAD preview', () => {
+  assert.deepEqual(mapCadPose({ x: 0, y: 0, z: 0 }, volume), { x: -250, y: -250, z: 0 })
+  assert.deepEqual(mapCadPose(volume, volume), { x: 320, y: 340, z: 300 })
+  assert.deepEqual(mapCadPose({ x: 295, y: 300, z: 150 }, volume), { x: 35, y: 45, z: 75 })
+})
+
+test('an absent or out-of-range simulated position does not move the CAD', () => {
+  assert.equal(mapCadPose(null, volume), null)
+  assert.equal(mapCadPose({ ...volume, y: 601 }, volume), null)
+  assert.equal(mapCadPose({ ...volume, z: NaN }, volume), null)
+})
+
+test('live travel uses the reported limits, including a negative Z minimum', () => {
+  const lower = { x: 0, y: 0, z: -3 }
+  const upper = { x: 590, y: 610, z: 602 }
+  assert.deepEqual(mapCadPose({ ...lower, y: upper.y }, upper, lower), { x: -250, y: 340, z: 0 })
+  assert.deepEqual(mapCadPose({ ...upper, y: lower.y }, upper, lower), { x: 320, y: -250, z: 300 })
+  assert.equal(mapCadPose({ ...lower, z: -4 }, upper, lower), null)
+  assert.equal(mapCadPose(lower, upper, null), null)
+})
+
+test('live Z tracks the nozzle gap rather than starting at the imported bed height', () => {
+  const lower = { x: 0, y: 0, z: -3 }
+  const upper = { x: 590, y: 610, z: 602 }
+  const gap = 360.7
+  const position = { x: 295, y: 305, z: 3 }
+  assert.deepEqual(mapLiveCadPose(position, upper, lower, gap), { x: 35, y: 45, z: 3 - gap })
+  assert.equal(mapLiveCadPose({ ...position, z: -3 }, upper, lower, gap).z, -gap)
+  assert.equal(mapLiveCadPose({ ...position, z: 602 }, upper, lower, gap).z, 602 - gap)
+  assert.equal(mapLiveCadPose(position, upper, lower, null), null)
+})
+
+test('CAD motion interpolates all three axes and does not overshoot a telemetry sample', () => {
+  const from = { x: -40, y: 80, z: -360 }
+  const to = { x: 20, y: 40, z: -300 }
+  assert.deepEqual(interpolateCadPose(from, to, 100), { x: -10, y: 60, z: -330 })
+  assert.deepEqual(interpolateCadPose(from, to, 250), to)
+})
+
+test('drag targets move relative to the starting XY and stay inside preview travel', () => {
+  const start = { x: 20, y: -50 }
+  assert.deepEqual(offsetCadPreviewTarget(start, -35, 75), { x: -15, y: 25 })
+  assert.deepEqual(offsetCadPreviewTarget(start, -900, 900), { x: -250, y: 340 })
+  assert.deepEqual(offsetCadPreviewTarget(start, 900, -900), { x: 320, y: -250 })
+})
+
+test('a staged XY target reverses the live preview mapping without including Z', () => {
+  const lower = { x: -10, y: 0, z: -3 }
+  const upper = { x: 590, y: 610, z: 602 }
+  const pose = mapLiveCadPose({ x: 290, y: 610, z: 20 }, upper, lower, 360)
+  assert.deepEqual(estimatePrinterXY(pose, lower, upper), { x: 290, y: 610 })
+  assert.deepEqual(estimatePrinterXY({ x: 320, y: -250 }, lower, upper), { x: 590, y: 0 })
+  assert.equal(estimatePrinterXY({ ...pose, y: 341 }, lower, upper), null)
+  assert.equal(estimatePrinterXY(pose, null, upper), null)
+})
+
+test('calibrated jog coordinates and telemetry agree even when an axis is reversed', () => {
+  const points = [[-20, -40, 100, 350], [20, 40, 140, 230]]
+  const target = { x: 10, y: -20 }
+  const machine = mapCalibratedXY(target, points, true)
+  assert.deepEqual(machine, { x: 130, y: 320 })
+  assert.deepEqual(mapCalibratedXY(machine, points, false), target)
+  assert.equal(mapCalibratedXY({ x: 21, y: -20 }, points, true), null)
+})

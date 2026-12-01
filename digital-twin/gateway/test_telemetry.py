@@ -1,0 +1,206 @@
+import asyncio
+import json
+import re
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from websockets.asyncio.client import connect
+from websockets.asyncio.server import serve
+from websockets.exceptions import InvalidStatus
+
+from gateway.simulator import initial_status
+from gateway.telemetry import Gateway, listen, merge_status
+from gateway.jog import JogCalibration
+
+
+ORIGIN = "http://127.0.0.1:5173"
+MACHINE = {"id": "test", "name": "Gigabot 4", "model": "GB4",
+           "volume": {"x": 590, "y": 600, "z": 600}}
+
+
+def url(server, path):
+    return f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}{path}"
+
+
+async def until(socket, predicate):
+    async with asyncio.timeout(5):
+        while True:
+            packet = json.loads(await socket.recv())
+            if predicate(packet):
+                return packet
+
+
+class GatewayTest(unittest.IsolatedAsyncioTestCase):
+    def test_two_point_commissioning_is_explicit_and_speed_limited(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "commissioning.json"
+            config = {"points": [[-250, 340, 0, 610], [320, -250, 590, 0]],
+                      "min_z": 100, "speed_mm_s": 3}
+            path.write_text(json.dumps(config), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                JogCalibration.load(path)
+            config["commissioning"] = True
+            path.write_text(json.dumps(config), encoding="utf-8")
+            calibration = JogCalibration.load(path)
+            self.assertTrue(calibration.commissioning)
+            self.assertEqual(calibration.machine_xy(320, -250), (590, 0))
+            self.assertEqual(calibration.machine_xy(-250, 340), (0, 610))
+            config["speed_mm_s"] = 100
+            path.write_text(json.dumps(config), encoding="utf-8")
+            self.assertEqual(JogCalibration.load(path).speed, 100)
+            config["speed_mm_s"] = 100.01
+            path.write_text(json.dumps(config), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "speed in"):
+                JogCalibration.load(path)
+
+    def test_jog_calibration_rejects_an_inconsistent_interior_reference(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "calibration.json"
+            config = {"points": [[0, 0, 100, 230], [30, 30, 130, 200], [15, 15, 115, 215]],
+                      "min_z": 30, "speed_mm_s": 5}
+            path.write_text(json.dumps(config), encoding="utf-8")
+            self.assertEqual(JogCalibration.load(path).machine_xy(10, 20), (110, 210))
+            config["points"][2][3] += 2
+            path.write_text(json.dumps(config), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "independent calibration"):
+                JogCalibration.load(path)
+
+    async def test_calibrated_jog_rechecks_live_state_and_reports_position(self):
+        requests = []
+        status = {
+            "toolhead": {"position": [110, 210, 35, 0], "homed_axes": "xyz",
+                         "axis_minimum": [0, 0, -3, 0], "axis_maximum": [590, 610, 602, 0]},
+            "webhooks": {"state": "ready"}, "print_stats": {"state": "standby"},
+            "virtual_sdcard": {"is_active": False}, "pause_resume": {"is_paused": False},
+            "idle_timeout": {"state": "Ready"}, "motion_report": {"live_position": [112, 214, 35, 0]},
+            "gcode_macro RE_TWIN_JOG": {"min_z": 30},
+        }
+
+        async def upstream(socket):
+            async for raw in socket:
+                request = json.loads(raw)
+                requests.append(request)
+                if request["method"] == "printer.gcode.script":
+                    # Klipper splits an embedded digit into a traditional G-code number.
+                    parts = re.split(r"([A-Z_]+|[A-Z*])", request["params"]["script"].upper())
+                    parsed_command = "".join(parts[:3]).strip()
+                    self.assertIn(f"gcode_macro {parsed_command}", status)
+                result = {"status": status} if request["method"] == "printer.objects.query" else "ok"
+                await socket.send(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}))
+
+        calibration = JogCalibration(((0, 0, 100, 200), (30, 30, 130, 230)), 30, 5)
+        async with serve(upstream, "127.0.0.1", 0) as moonraker:
+            gateway = Gateway(url(moonraker, "/websocket"), MACHINE, jog=calibration)
+            async with listen(gateway, 0) as server:
+                async def jog(x, y):
+                    async with connect(url(server, "/jog-xy"), origin=ORIGIN) as viewer:
+                        await viewer.send(json.dumps({"x": x, "y": y}))
+                        return json.loads(await viewer.recv())
+
+                self.assertFalse((await jog(31, 14))["ok"])
+                self.assertFalse(requests)
+                for field, value in (("homed_axes", "xy"), ("position", [110, 210, 29])):
+                    original = status["toolhead"][field]
+                    status["toolhead"][field] = value
+                    self.assertFalse((await jog(12, 14))["ok"])
+                    status["toolhead"][field] = original
+                status["print_stats"]["state"] = "printing"
+                self.assertFalse((await jog(12, 14))["ok"])
+                self.assertTrue(all(r["method"] == "printer.objects.query" for r in requests))
+                status["print_stats"]["state"] = "standby"
+                reply = await jog(12, 14)
+                self.assertEqual(reply, {"ok": True, "target": [112, 214], "actual": [112, 214, 35], "matched": True})
+                command = requests[-2]["params"]["script"]
+                self.assertEqual(command, "RE_TWIN_JOG X=112.0000 Y=214.0000 FROM_X=110.0000 FROM_Y=210.0000 FROM_Z=35.0000 MIN_Z=30.0000 SPEED=5.0000")
+                gateway.jog = JogCalibration(((0, 0, 0, 0), (590, 610, 590, 610)), 30, 100, commissioning=True)
+                requests.clear()
+                status["toolhead"]["axis_maximum"][0] = 580
+                self.assertFalse((await jog(581, 600))["ok"])
+                self.assertTrue(all(r["method"] == "printer.objects.query" for r in requests))
+                status["motion_report"]["live_position"] = [580, 600, 35, 0]
+                self.assertEqual(await jog(580, 600), {
+                    "ok": True, "target": [580, 600], "actual": [580, 600, 35], "matched": True})
+                self.assertIn("X=580.0000 Y=600.0000", requests[-2]["params"]["script"])
+                self.assertIn("SPEED=100.0000", requests[-2]["params"]["script"])
+                async with connect(url(server, "/emergency-stop"), origin=ORIGIN) as viewer:
+                    await viewer.send('{"stop":true}')
+                    self.assertEqual(json.loads(await viewer.recv()), {"ok": True})
+                self.assertEqual(requests[-1]["method"], "printer.emergency_stop")
+
+    async def test_shared_subscription_delta_recovery_and_idle_cleanup(self):
+        sockets = asyncio.Queue()
+        requests = asyncio.Queue()
+
+        async def upstream(socket):
+            await sockets.put(socket)
+            async for raw in socket:
+                request = json.loads(raw)
+                await requests.put(request["method"])
+                await socket.send(json.dumps({"jsonrpc": "2.0", "id": request["id"],
+                                              "result": {"status": initial_status()}}))
+
+        async def notify(socket, method, params=None):
+            await socket.send(json.dumps({"jsonrpc": "2.0", "method": method, "params": params or []}))
+
+        async with serve(upstream, "127.0.0.1", 0) as moonraker:
+            gateway = Gateway(url(moonraker, "/websocket"), MACHINE, "simulated-moonraker")
+            async with listen(gateway, 0) as server:
+                endpoint = url(server, "/telemetry")
+                async with connect(endpoint, origin=ORIGIN) as first, connect(endpoint, origin=ORIGIN) as second:
+                    ready = lambda packet: packet["connection"]["klipper"] == "ready"
+                    one, two = await asyncio.gather(until(first, ready), until(second, ready))
+                    self.assertEqual(one["motion"], two["motion"])
+                    self.assertEqual(one["source"], "simulated-moonraker")
+                    self.assertEqual(requests.get_nowait(), "printer.objects.subscribe")
+                    self.assertTrue(requests.empty())
+                    original = sockets.get_nowait()
+
+                    await notify(original, "notify_status_update", [{"extruder": {"temperature": 223}}, 1])
+                    changed = await until(first, lambda packet: packet["heaters"]["nozzle"]["actual"] == 223)
+                    self.assertEqual(changed["heaters"]["nozzle"]["target"], 220)
+                    self.assertEqual(changed["motion"]["position"], one["motion"]["position"])
+                    self.assertIsNone(changed["job"]["remaining_s"])
+
+                    await notify(original, "notify_klippy_shutdown")
+                    offline = await until(second, lambda packet: packet["connection"]["klipper"] == "shutdown")
+                    self.assertIsNone(offline["motion"]["position"])
+                    self.assertIsNone(offline["heaters"]["nozzle"]["actual"])
+                    await notify(original, "notify_klippy_ready")
+                    await until(first, ready)
+                    self.assertEqual(requests.get_nowait(), "printer.objects.subscribe")
+                    await notify(original, "notify_klippy_disconnected")
+                    klipper_offline = await until(first, lambda packet: packet["connection"]["klipper"] == "disconnected")
+                    self.assertEqual(klipper_offline["connection"]["moonraker"], "connected")
+                    self.assertIsNone(klipper_offline["motion"]["position"])
+                    await original.close()
+                    await until(first, lambda packet: packet["connection"]["moonraker"] == "disconnected")
+                    await until(first, ready)
+                    resumed = sockets.get_nowait()
+                    self.assertEqual(requests.get_nowait(), "printer.objects.subscribe")
+                    self.assertEqual(len(gateway.viewers), 2)
+                await asyncio.wait_for(resumed.wait_closed(), 4)
+
+    async def test_browser_origin_and_read_only_channel(self):
+        gateway = Gateway("ws://127.0.0.1:1/websocket", MACHINE)
+        async with listen(gateway, 0) as server:
+            endpoint = url(server, "/telemetry")
+            with self.assertRaises(InvalidStatus) as rejected:
+                await connect(endpoint, origin="http://example.test")
+            self.assertEqual(rejected.exception.response.status_code, 403)
+            async with connect(endpoint, origin=ORIGIN) as viewer:
+                await viewer.send("unexpected message")
+                await asyncio.wait_for(viewer.wait_closed(), 3)
+                self.assertEqual(viewer.close_code, 1008)
+
+    def test_missing_and_invalid_values_remain_unknown(self):
+        gateway = Gateway("", MACHINE)
+        merge_status(gateway.status, {"toolhead": {"position": [1, 2, 3, 4], "homed_axes": ""},
+                                      "motion_report": {"live_position": [1, float("nan"), 3]},
+                                      "extruder": {"temperature": True}})
+        packet = gateway.snapshot(10)
+        self.assertEqual(packet["motion"]["position_source"], "toolhead")
+        self.assertEqual(packet["motion"]["position"], {"x": 1, "y": 2, "z": 3})
+        self.assertIsNone(packet["motion"]["speed_mm_s"])
+        self.assertIsNone(packet["heaters"]["nozzle"]["actual"])
+        self.assertIsNone(packet["job"]["progress"])

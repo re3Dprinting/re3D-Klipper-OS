@@ -1,0 +1,686 @@
+<template>
+  <div class="twin-scene">
+  <div ref="root" class="scene-root" @pointerdown.capture="startTargetDrag"
+    @pointermove.capture="moveTargetDrag" @pointerup.capture="endTargetDrag"
+    @pointercancel.capture="cancelTargetDrag" @lostpointercapture.capture="cancelTargetDrag"
+    @keydown="onTargetKey">
+    <div class="scene-label top-left">{{ cadUrl ? 'GIGABOT 4 REGULAR' : cadFile ? 'LOCAL CAD' : 'ILLUSTRATIVE MODEL' }} <span v-if="!isCad" class="muted">/ {{ modelName }}</span></div>
+    <div v-if="!isCad" class="scene-label top-right">{{ volume.x }} × {{ volume.y }} × {{ volume.z }} mm</div>
+    <div v-if="!isCad" class="scene-label bottom-left"><span class="label-heading">X</span> {{ position.x.toFixed(1) }} <span class="label-heading">Y</span> {{ position.y.toFixed(1) }} <span class="label-heading">Z</span> {{ position.z.toFixed(1) }} <span class="muted">mm</span></div>
+    <div class="scene-label bottom-right">DRAG TO ORBIT · SCROLL TO ZOOM</div>
+    <div v-if="!webglUnavailable && (!isCad || cadReady)" class="view-controls">
+      <button v-for="view in ['ISO', 'FRONT', 'TOP']" :key="view" :class="{active: viewMode === view}" :aria-pressed="viewMode === view" @click="setView(view)">{{ view }}</button>
+      <button v-if="!isCad" :class="{active: showPanels}" :aria-pressed="showPanels" @click="showPanels = !showPanels">PANELS</button>
+    </div>
+    <div v-if="webglUnavailable" class="scene-disabled" role="status">WebGL unavailable. Telemetry is still shown.</div>
+    <div v-else-if="isCad && !cadReady" class="scene-disabled" role="status">{{ cadError || 'Loading CAD...' }}</div>
+    <div v-else-if="!enabled" class="scene-disabled">3D visualization paused to conserve resources</div>
+  </div>
+    <div v-if="hasCadMotion && cadUrl" class="cad-motion" role="group" aria-label="CAD motion source">
+      <label class="cad-follow"><input v-model="followTelemetry" type="checkbox" :disabled="Boolean(previewReturnPose)"> Follow telemetry</label>
+      <p v-if="previewReturnPose && followTelemetry" role="status">Live model tracking paused during XY preview. Telemetry readings remain live.</p>
+      <p v-else-if="followTelemetry && telemetryPose">{{ cadFollowMessage }}</p>
+      <p v-else-if="followTelemetry" role="status">{{ cadFollowMessage }}</p>
+      <p v-if="(followTelemetry || previewReturnPose) && cadMotionError" role="status">{{ cadMotionError }}</p>
+    </div>
+    <div v-if="hasCadMotion && cadUrl" class="cad-motion" role="group" aria-label="XY drag preview">
+      <p v-if="jogCommissioning" role="status">Two-point commissioning: mapping has not been independently verified. No per-move distance cap; XY travel limits still apply. Speed {{ jogSpeed }} mm/s. Stay at the printer with the physical stop accessible.</p>
+      <button class="outline-btn" type="button" :disabled="!enabled || (jogPending && !previewTarget)" :aria-pressed="Boolean(previewTarget)"
+        @click="togglePreviewTarget">{{ jogPoints ? (previewTarget ? 'Disable drag-to-move' : 'Enable drag-to-move') : (previewTarget ? 'Clear XY target' : 'Preview XY target') }}</button>
+      <p v-if="previewTarget && jogPending" role="status">XY move in progress. Dragging is locked until completion. Disabling drag-to-move does not stop the current move; use emergency stop if needed.</p>
+      <p v-else-if="previewTarget && jogPoints" role="status">Physical drag-to-move armed at {{ jogSpeed }} mm/s: releasing the dragged target requests an XY move immediately. It stays armed after successful moves until you disable it. Verify clearance before dragging. Arrow keys then Enter also request movement.</p>
+      <p v-else-if="previewTarget">Drag and release to move the model only. With the canvas focused, use the arrow keys and press Enter to apply.</p>
+      <p v-if="previewTarget" aria-live="off">Preview offsets: X {{ previewTarget.x.toFixed(1) }}, Y {{ previewTarget.y.toFixed(1) }} mm. Z unchanged.</p>
+      <p v-if="previewReturnPose" role="status">Model at X {{ cadPose.x.toFixed(1) }}, Y {{ cadPose.y.toFixed(1) }} mm. Clear the target to {{ followTelemetry ? 'resume live tracking' : 'restore the manual pose' }}.</p>
+      <p v-if="estimatedPrinterXY">Estimated printer target: X {{ estimatedPrinterXY.x.toFixed(1) }}, Y {{ estimatedPrinterXY.y.toFixed(1) }} mm. Not calibrated or sent.</p>
+      <p v-else-if="previewTarget">Printer target unavailable. CAD offsets only.</p>
+      <template v-if="jogPoints && previewReturnPose">
+        <p v-if="confirmedTarget">{{ jogCommissioning ? 'Two-point estimated destination' : 'Calibrated destination' }}: X {{ confirmedTarget.x.toFixed(2) }}, Y {{ confirmedTarget.y.toFixed(2) }} mm. Verify the path is clear. Z will not move.</p>
+        <p v-else>Target is outside the calibrated XY area.</p>
+      </template>
+      <button v-if="emergencyStop || jogPending" class="outline-btn emergency-stop" type="button" @click="stopPrinter">Emergency stop printer</button>
+      <p v-if="stopStatus" role="alert">{{ stopStatus }}</p>
+      <p v-if="jogStatus" role="status">{{ jogStatus }}</p>
+    </div>
+    <div v-if="hasCadMotion && !followTelemetry && !previewReturnPose" class="cad-motion" role="group" aria-label="Manual CAD motion">
+      <p>Manual offsets from CAD pose · preview only. {{ hasCadChains ? 'Chains follow motion; belts stay static.' : 'Belts and chains stay static.' }}</p>
+      <label v-for="axis in manualCadAxes" :key="axis.key">
+        <span>{{ axis.label }}: {{ Number(cadPose[axis.key].toFixed(1)) }} mm</span>
+        <input v-model.number="cadPose[axis.key]" type="range" :aria-label="axis.label"
+          :min="axis.min" :max="axis.max" step="1" :disabled="!enabled">
+      </label>
+      <button class="outline-btn" type="button" :disabled="!enabled" @click="cadPose = zeroCadPose()">Reset pose</button>
+      <p v-if="cadMotionError" role="status">{{ cadMotionError }}</p>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed, ref, onMounted, onBeforeUnmount, watch } from 'vue'
+import * as THREE from 'three'
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { createGigabot4, mapGigabot4Position } from '../lib/gigabot4.js'
+import { createCadCableChain } from '../lib/cadCableChain.js'
+import { cadAxes, estimatePrinterXY, interpolateCadPose, mapCadPose, mapCalibratedXY, mapLiveCadPose, offsetCadPreviewTarget } from '../lib/cadMotion.js'
+
+const props = defineProps({
+  position: { type: Object, default: null },
+  volume: { type: Object, required: true },
+  modelName: { type: String, default: 'Gigabot 4' },
+  enabled: { type: Boolean, default: true },
+  showTrail: { type: Boolean, default: true },
+  cadFile: { type: File, default: null },
+  cadUrl: { type: String, default: '' },
+  cadTelemetryStatus: { type: String, default: 'waiting' },
+  cadAxisMinimum: { type: Object, default: null },
+  cadAxisMaximum: { type: Object, default: null },
+  xyJog: { type: Function, default: null },
+  jogPoints: { type: Array, default: null },
+  jogCommissioning: { type: Boolean, default: false },
+  jogSpeed: { type: Number, default: 3 },
+  emergencyStop: { type: Function, default: null },
+})
+const isCad = computed(() => Boolean(props.cadFile || props.cadUrl))
+const root = ref(null)
+const viewMode = ref('ISO')
+const showPanels = ref(true)
+const webglUnavailable = ref(false)
+const cadReady = ref(false)
+const cadError = ref('')
+const hasCadMotion = ref(false)
+const hasCadChains = ref(false)
+const cadMotionError = ref('')
+const previewTarget = ref(null)
+const previewReturnPose = ref(null)
+const jogPending = ref(false)
+const jogStatus = ref('')
+const stopStatus = ref('')
+const importedGap = ref(null)
+const manualCadAxes = computed(() => importedGap.value === null ? cadAxes : cadAxes.map((axis) =>
+  axis.key === 'z' ? { ...axis, min: Math.ceil(-importedGap.value) } : axis))
+const zeroCadPose = () => ({ x: 0, y: 0, z: 0 })
+const cadPose = ref(zeroCadPose())
+const confirmedTarget = computed(() => previewReturnPose.value
+  ? mapCalibratedXY(cadPose.value, props.jogPoints, true) : null)
+const followTelemetry = ref(Boolean(props.cadUrl))
+const estimatedPrinterXY = computed(() => previewTarget.value && props.cadTelemetryStatus === 'approximate-live'
+  ? estimatePrinterXY(previewTarget.value, props.cadAxisMinimum, props.cadAxisMaximum) : null)
+const telemetryPose = computed(() => {
+  if (props.cadTelemetryStatus === 'simulated') return mapCadPose(props.position, props.volume)
+  if (props.cadTelemetryStatus === 'approximate-live') return liveCadPose(props.position)
+  return null
+})
+function liveCadPose(position) {
+  const pose = mapLiveCadPose(position, props.cadAxisMaximum, props.cadAxisMinimum, importedGap.value)
+  if (!pose) return null
+  const xy = mapCalibratedXY(position, props.jogPoints, false)
+  return xy ? { ...pose, ...xy } : pose
+}
+const cadFollowMessage = computed(() => {
+  if (props.cadTelemetryStatus === 'uncalibrated') return 'Live CAD motion needs calibration. Holding pose.'
+  const live = props.cadTelemetryStatus === 'approximate-live'
+  if (!live && props.cadTelemetryStatus !== 'simulated') return 'Waiting for homed, current telemetry. Holding pose.'
+  if (live && importedGap.value === null) return 'Cannot find the CAD nozzle-to-bed gap. Holding pose.'
+  if (!telemetryPose.value) return 'Travel limits unavailable or position out of range. Holding pose.'
+  const { x, y, z } = cadPose.value
+  return live
+    ? `${mapCalibratedXY(props.position, props.jogPoints, false) ? (props.jogCommissioning ? 'Two-point live XY' : 'Calibrated live XY') : 'Approximate live preview'}: X offset ${x.toFixed(1)}, Y offset ${y.toFixed(1)}, nozzle-to-bed gap ${(z + importedGap.value).toFixed(1)} mm`
+    : `Scaled simulation offsets: X ${x.toFixed(1)}, Y ${y.toFixed(1)}, Z ${z.toFixed(1)} mm`
+})
+let cadMotion
+let cadLoad
+let disposed = false
+let cadBounds
+let targetMarker, targetOrigin, targetDrag
+let targetEdited = false
+const targetRadius = 27
+const targetPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0))
+const targetRay = new THREE.Raycaster()
+const maxTrailPoints = 95
+const trail = new Float32Array(maxTrailPoints * 3)
+let renderer, scene, camera, controls, machine, observer, trailLine, trailAttribute
+let frame = null
+let cadFrame = null
+let cadTarget = null
+let lastFrame = 0
+let trailCount = 0
+let target, display
+
+function createScene() {
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'low-power' })
+  } catch (error) {
+    console.warn('Digital twin could not initialize WebGL:', error)
+    webglUnavailable.value = true
+    return
+  }
+  scene = new THREE.Scene()
+  scene.background = new THREE.Color('#0a1220')
+  camera = new THREE.PerspectiveCamera(38, 1, 1, 12000)
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5))
+  renderer.toneMapping = THREE.ACESFilmicToneMapping
+  renderer.toneMappingExposure = 1.25
+  root.value.prepend(renderer.domElement)
+  controls = new OrbitControls(camera, renderer.domElement)
+  controls.enableDamping = true
+  controls.minDistance = 400
+  controls.maxDistance = 5500
+  controls.maxPolarAngle = Math.PI * 0.75
+
+  scene.add(new THREE.HemisphereLight('#e5f2ff', '#586376', 2.2))
+  const key = new THREE.DirectionalLight('#fff4e3', 2.7)
+  key.position.set(-500, 1400, 900)
+  const grid = new THREE.GridHelper(3000, 32, '#324355', '#1d2938')
+  scene.add(key, grid)
+
+  if (isCad.value) {
+    // The orbit controls keep the camera well outside this plane. A tighter
+    // depth range reduces z-fighting on nearly coincident CAD faces.
+    camera.near = 25
+    camera.updateProjectionMatrix()
+    const fill = new THREE.DirectionalLight('#e4eeff', 1.3)
+    fill.position.set(600, 450, -400)
+    scene.add(fill)
+    resize()
+    observer = new ResizeObserver(resize)
+    observer.observe(root.value)
+    controls.addEventListener('change', redrawCad)
+    document.addEventListener('visibilitychange', syncCadPreview)
+    loadCad(grid)
+    return
+  }
+
+  machine = createGigabot4(props.volume)
+  scene.add(machine.model)
+  machine.enclosure.visible = showPanels.value
+  target = mapGigabot4Position(props.position, props.volume, machine.nozzleHeight)
+  display = { ...target }
+  updateMotion()
+
+  const geometry = new THREE.BufferGeometry()
+  trailAttribute = new THREE.BufferAttribute(trail, 3).setUsage(THREE.DynamicDrawUsage)
+  geometry.setAttribute('position', trailAttribute)
+  geometry.setDrawRange(0, 0)
+  trailLine = new THREE.Line(geometry, new THREE.LineBasicMaterial({
+    color: '#62dfcc', transparent: true, opacity: 0.65,
+  }))
+  trailLine.frustumCulled = false
+  machine.bed.add(trailLine)
+  resize()
+  setView(viewMode.value)
+  observer = new ResizeObserver(resize)
+  observer.observe(root.value)
+  document.addEventListener('visibilitychange', syncAnimation)
+  syncAnimation()
+}
+
+async function loadCad(grid) {
+  let model
+  try {
+    const [{ GLTFLoader }, data] = await Promise.all([
+      import('three/addons/loaders/GLTFLoader.js'), readCad(),
+    ])
+    if (disposed) return
+    const manager = new THREE.LoadingManager()
+    manager.setURLModifier((url) => {
+      if (!/^(blob|data):/.test(url)) throw new Error('External GLB resources are not supported.')
+      return url
+    })
+    const gltf = await new GLTFLoader(manager).parseAsync(data, '')
+    model = gltf.scene
+    if (disposed) {
+      disposeScene(model)
+      return
+    }
+    if (!['Frame', 'Gantry', 'Bed'].every((name) => model.children.some((node) => node.name === name))) {
+      throw new Error('Expected a GB3 export with Frame, Gantry, and Bed groups.')
+    }
+    const gantry = model.children.find((node) => node.name === 'Gantry')
+    const bed = model.children.find((node) => node.name === 'Bed')
+    const carriage = gantry.children.find((node) => node.name === 'Carriage')
+    if (props.cadUrl && !carriage) throw new Error('The configured GB4 CAD is missing its Carriage group.')
+    if (carriage) {
+      const frame = model.children.find((node) => node.name === 'Frame')
+      const chains = ['ChainX', 'ChainY', 'ChainZ'].map((name, i) =>
+        (i === 0 ? gantry : frame).children.find((node) => node.name === name))
+      if (chains.some(Boolean) && !chains.every(Boolean)) throw new Error('Incomplete cable chain groups.')
+      model.updateMatrixWorld(true)
+      if (props.cadUrl) {
+        const surface = bed.children.find((node) => (node.userData.name ?? node.name) === 'Build surface')
+        if (surface) {
+          const nozzleHeight = new THREE.Box3().setFromObject(carriage, true).min.y
+          const surfaceHeight = new THREE.Box3().setFromObject(surface, true).max.y
+          const gap = (nozzleHeight - surfaceHeight) * 1000
+          if (Number.isFinite(gap) && gap > 0) importedGap.value = gap
+        }
+      }
+      const moveChains = chains.every(Boolean) ? chains.map(createCadCableChain) : null
+      cadMotion = { gantry, bed, carriage, moveChains, origin: {
+        gantry: gantry.position.x, bed: bed.position.y, carriage: carriage.position.z,
+      } }
+      hasCadChains.value = Boolean(moveChains)
+    }
+    model.rotation.y = Math.PI / 2
+    model.scale.setScalar(1000)
+    model.updateMatrixWorld(true)
+    cadBounds = new THREE.Box3().setFromObject(model)
+    if (cadBounds.isEmpty() || !Number.isFinite(cadBounds.getSize(new THREE.Vector3()).length())) {
+      throw new Error('The CAD export has invalid geometry bounds.')
+    }
+    grid.position.copy(cadBounds.getCenter(new THREE.Vector3()))
+    grid.position.y = cadBounds.min.y - 1
+    scene.add(model)
+    hasCadMotion.value = Boolean(cadMotion)
+    cadReady.value = true
+    setView(viewMode.value)
+  } catch (error) {
+    if (model) { model.removeFromParent(); disposeScene(model) }
+    if (!disposed) cadError.value = `Unable to open CAD: ${error.message}`
+  }
+}
+
+async function readCad() {
+  const maxBytes = 64 * 1024 ** 2
+  const file = props.cadFile
+  if (file) {
+    if (!/\.glb$/i.test(file.name) || file.size > maxBytes) {
+      throw new Error('Choose a .glb export no larger than 64 MB.')
+    }
+    return file.arrayBuffer()
+  }
+  cadLoad = new AbortController()
+  const response = await fetch(props.cadUrl, { mode: 'same-origin', redirect: 'error', signal: cadLoad.signal })
+  if (!response.ok) throw new Error(`GB4 model request failed (HTTP ${response.status}).`)
+  if (Number(response.headers.get('content-length')) > maxBytes) throw new Error('GB4 CAD exceeds 64 MB.')
+  const data = await response.arrayBuffer()
+  if (data.byteLength > maxBytes) throw new Error('GB4 CAD exceeds 64 MB.')
+  return data
+}
+
+watch([cadReady, followTelemetry, telemetryPose, previewReturnPose], syncCadMotion)
+
+function stopCadFrames() {
+  if (cadFrame !== null) cancelAnimationFrame(cadFrame)
+  cadFrame = null
+}
+
+function syncCadMotion() {
+  const pose = telemetryPose.value
+  if (!cadReady.value || !followTelemetry.value || previewReturnPose.value || !pose || !props.enabled || document.hidden) {
+    stopCadFrames()
+    cadTarget = null
+    return
+  }
+  if (cadTarget && pose.x === cadTarget.x && pose.y === cadTarget.y && pose.z === cadTarget.z) return
+  const previous = cadTarget
+  cadTarget = pose
+  stopCadFrames()
+  if (!previous || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    cadPose.value = { ...pose }
+    return
+  }
+  const from = cadPose.value
+  const start = performance.now()
+  function step(now) {
+    const next = interpolateCadPose(from, pose, now - start)
+    cadPose.value = { ...next }
+    cadFrame = next === pose ? null : requestAnimationFrame(step)
+  }
+  cadFrame = requestAnimationFrame(step)
+}
+
+function syncCadPreview() {
+  syncCadMotion()
+  redrawCad()
+}
+
+function togglePreviewTarget() {
+  const canvas = renderer.domElement
+  targetEdited = false
+  if (previewTarget.value) {
+    cancelTargetDrag()
+    targetMarker.visible = false
+    previewTarget.value = null
+    if (previewReturnPose.value) {
+      cadPose.value = previewReturnPose.value
+      previewReturnPose.value = null
+    }
+    canvas.removeAttribute('tabindex')
+    canvas.removeAttribute('aria-label')
+    redrawCad()
+    return
+  }
+  const { x, y } = cadPose.value
+  cadMotion.carriage.updateWorldMatrix(true, true)
+  targetOrigin = new THREE.Box3().setFromObject(cadMotion.carriage).getCenter(new THREE.Vector3())
+  targetOrigin.x -= x
+  targetOrigin.z += y
+  targetPlane.constant = -targetOrigin.y
+  if (!targetMarker) {
+    targetMarker = new THREE.Mesh(new THREE.RingGeometry(targetRadius * 0.65, targetRadius, 32),
+      new THREE.MeshBasicMaterial({ color: '#62dfcc', side: THREE.DoubleSide, depthTest: false, depthWrite: false }))
+    targetMarker.rotation.x = -Math.PI / 2
+    targetMarker.renderOrder = 1
+    scene.add(targetMarker)
+  }
+  targetMarker.visible = true
+  setTargetPreview({ x, y })
+  setView('TOP')
+  canvas.tabIndex = 0
+  canvas.setAttribute('aria-label', 'XY drag preview canvas')
+  canvas.focus({ preventScroll: true })
+}
+
+function setTargetPreview(pose) {
+  previewTarget.value = pose
+  targetMarker.position.set(targetOrigin.x + pose.x, targetOrigin.y, targetOrigin.z - pose.y)
+  redrawCad()
+}
+
+function intersectTargetPlane(event) {
+  const { left, top, width, height } = renderer.domElement.getBoundingClientRect()
+  targetRay.setFromCamera(new THREE.Vector2(
+    2 * (event.clientX - left) / width - 1, 1 - 2 * (event.clientY - top) / height,
+  ), camera)
+  return targetRay.ray.intersectPlane(targetPlane, new THREE.Vector3())
+}
+
+function startTargetDrag(event) {
+  if (!previewTarget.value || !props.enabled || jogPending.value || targetDrag ||
+      event.target !== renderer.domElement || event.button !== 0 || !event.isPrimary) return
+  const start = intersectTargetPlane(event)
+  if (!start || start.distanceTo(targetMarker.position) > targetRadius) return
+  event.stopPropagation()
+  const canvas = renderer.domElement
+  canvas.setPointerCapture(event.pointerId)
+  canvas.focus({ preventScroll: true })
+  controls.enabled = false
+  targetDrag = { id: event.pointerId, start, pose: previewTarget.value }
+}
+
+function moveTargetDrag(event) {
+  if (targetDrag?.id !== event.pointerId) return
+  event.stopPropagation()
+  const point = intersectTargetPlane(event)
+  if (point) {
+    const { pose, start } = targetDrag
+    setTargetPreview(offsetCadPreviewTarget(pose, point.x - start.x, start.z - point.z))
+  }
+}
+
+function finishTargetDrag() {
+  const { id } = targetDrag
+  targetDrag = null
+  controls.enabled = true
+  const canvas = renderer.domElement
+  if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id)
+}
+
+function endTargetDrag(event) {
+  if (targetDrag?.id !== event.pointerId) return
+  moveTargetDrag(event)
+  const changed = previewTarget.value.x !== targetDrag.pose.x || previewTarget.value.y !== targetDrag.pose.y
+  finishTargetDrag()
+  if (changed) applyTargetPreview()
+}
+
+async function submitTargetJog() {
+  const request = props.xyJog
+  if (!request || !confirmedTarget.value || jogPending.value) {
+    jogStatus.value = 'Jog not sent: physical control is unavailable.'
+    if (previewTarget.value) togglePreviewTarget()
+    return
+  }
+  jogPending.value = true
+  stopStatus.value = ''
+  const target = { x: cadPose.value.x, y: cadPose.value.y }
+  previewReturnPose.value = null
+  targetEdited = false
+  followTelemetry.value = true
+  if (telemetryPose.value) cadPose.value = { ...telemetryPose.value }
+  jogStatus.value = 'XY jog requested. Waiting for the printer.'
+  try {
+    const result = await request(target)
+    const actualPose = liveCadPose({ x: result.actual[0], y: result.actual[1], z: result.actual[2] })
+    if (!actualPose) throw new Error('Jog finished but reported position cannot be displayed. Check the printer before moving again.')
+    stopCadFrames()
+    cadTarget = actualPose
+    cadPose.value = actualPose
+    const targetXY = result.target.map(value => value.toFixed(2)).join(', ')
+    const actualXYZ = result.actual.map(value => value.toFixed(2)).join(', ')
+    jogStatus.value = `${result.matched ? 'Jog complete' : 'Position did not match; check the printer'}. Requested XY: ${targetXY} mm. Reported XYZ: ${actualXYZ} mm.`
+    if (!result.matched && previewTarget.value) togglePreviewTarget()
+  } catch (error) {
+    jogStatus.value = error.message
+    if (previewTarget.value) togglePreviewTarget()
+  } finally {
+    jogPending.value = false
+  }
+}
+
+async function stopPrinter() {
+  if (props.jogPoints && previewTarget.value) togglePreviewTarget()
+  const request = props.emergencyStop
+  if (!request) {
+    stopStatus.value = 'Stop unavailable. Use the printer’s physical stop immediately.'
+    return
+  }
+  stopStatus.value = 'Emergency stop requested. Use the physical stop if needed.'
+  try {
+    await request()
+    stopStatus.value = 'Moonraker acknowledged the emergency stop.'
+  } catch (error) {
+    stopStatus.value = error.message
+  }
+}
+
+function applyTargetPreview() {
+  previewReturnPose.value ??= { ...cadPose.value }
+  cadPose.value = { ...cadPose.value, ...previewTarget.value }
+  if (props.jogPoints) submitTargetJog()
+}
+
+function cancelTargetDrag(event) {
+  if (!targetDrag || (event && targetDrag.id !== event.pointerId)) return
+  const { pose } = targetDrag
+  finishTargetDrag()
+  setTargetPreview(pose)
+}
+
+function onTargetKey(event) {
+  if (!previewTarget.value || !props.enabled || jogPending.value || targetDrag || event.target !== renderer.domElement) return
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    applyTargetPreview()
+    return
+  }
+  const deltas = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowDown: [0, -1], ArrowUp: [0, 1] }
+  const delta = deltas[event.key]
+  if (!delta) return
+  event.preventDefault()
+  targetEdited = true
+  setTargetPreview(offsetCadPreviewTarget(previewTarget.value, ...delta))
+}
+
+watch(cadPose, ({ x, y, z }) => {
+  if (!cadMotion) return
+  const { gantry, bed, carriage, moveChains, origin } = cadMotion
+  // The GLB is in meters: local +Z is screen right, +X is rearward, and -Y lowers the bed.
+  carriage.position.z = origin.carriage + x / 1000
+  gantry.position.x = origin.gantry + y / 1000
+  bed.position.y = origin.bed - z / 1000
+  if (moveChains) {
+    try {
+      moveChains[0](new THREE.Vector3(0, 0, x / 1000))
+      moveChains[1](new THREE.Vector3(y / 1000, 0, 0))
+      moveChains[2](new THREE.Vector3(0, -z / 1000, 0))
+      cadMotionError.value = ''
+    } catch (error) {
+      cadMotionError.value = error.message
+    }
+  }
+  if (props.jogPoints && previewTarget.value && !targetDrag && !targetEdited && !previewReturnPose.value) {
+    setTargetPreview({ x, y })
+  }
+  redrawCad()
+}, { deep: true })
+
+watch(() => props.xyJog, (request, previous) => {
+  if (!request && previous && previewTarget.value) togglePreviewTarget()
+})
+
+function redrawCad() {
+  if (cadReady.value && props.enabled && !document.hidden) renderer.render(scene, camera)
+}
+
+function setView(mode) {
+  viewMode.value = mode
+  if (!camera) return
+  const directions = { ISO: [0.52, 0.25, 1], FRONT: [0, 0, 1], TOP: [0, 1, 0.001] }
+  if (isCad.value) {
+    if (!cadBounds) return
+    const sphere = cadBounds.getBoundingSphere(new THREE.Sphere())
+    const angle = THREE.MathUtils.degToRad(camera.fov) / 2
+    const fov = Math.min(angle, Math.atan(Math.tan(angle) * camera.aspect))
+    controls.enableDamping = false
+    controls.target.copy(sphere.center)
+    camera.position.copy(sphere.center).addScaledVector(
+      new THREE.Vector3(...directions[mode]).normalize(), sphere.radius / Math.sin(fov),
+    )
+    camera.lookAt(sphere.center)
+    controls.update()
+    redrawCad()
+    return
+  }
+  controls.target.set(-35, machine.visualTop / 2, 0)
+  camera.position.copy(controls.target).add(new THREE.Vector3(...directions[mode]))
+  camera.lookAt(controls.target)
+
+  // Fit the projected bounds, allowing for the side display and toolhead.
+  const vertical = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))
+  let distance = 0
+  const inverse = camera.quaternion.clone().invert()
+  for (const x of [-machine.outerWidth / 2, machine.outerWidth / 2]) {
+    for (const y of [-machine.visualTop / 2, machine.visualTop / 2]) {
+      for (const z of [-machine.outerDepth / 2, machine.outerDepth / 2]) {
+        const corner = new THREE.Vector3(x, y, z).applyQuaternion(inverse)
+        distance = Math.max(distance, corner.z + 1.12 * Math.max(
+          Math.abs(corner.x) / (vertical * camera.aspect), Math.abs(corner.y) / vertical,
+        ))
+      }
+    }
+  }
+  camera.position.copy(controls.target).addScaledVector(
+    new THREE.Vector3(...directions[mode]).normalize(), distance,
+  )
+  controls.update()
+}
+
+function resize() {
+  const { clientWidth: width, clientHeight: height } = root.value
+  if (!width || !height) return
+  const aspect = width / height
+  if (camera.aspect !== aspect) {
+    camera.aspect = aspect
+    camera.updateProjectionMatrix()
+    setView(viewMode.value)
+  }
+  renderer.setSize(width, height, false)
+  renderer.domElement.style.width = `${width}px`
+  renderer.domElement.style.height = `${height}px`
+  if (isCad.value) redrawCad()
+}
+
+function updateMotion() {
+  machine.carriage.position.x = display.x
+  machine.updateCableCarrier(display.x)
+  machine.gantry.position.z = display.z
+  machine.bed.position.y = display.bedY
+}
+
+function clearTrail() {
+  trailCount = 0
+  trailLine?.geometry.setDrawRange(0, 0)
+}
+
+function syncAnimation() {
+  if (props.enabled && !document.hidden && renderer) {
+    if (frame === null) frame = requestAnimationFrame(render)
+  } else {
+    if (frame !== null) cancelAnimationFrame(frame)
+    frame = null
+    lastFrame = 0
+    clearTrail()
+  }
+}
+
+function render(timestamp) {
+  const blend = lastFrame ? 1 - Math.exp(-(timestamp - lastFrame) / 85) : 1
+  lastFrame = timestamp
+  for (const axis of ['x', 'z', 'bedY']) display[axis] += (target[axis] - display[axis]) * blend
+  updateMotion()
+  controls.update()
+  renderer.render(scene, camera)
+  frame = requestAnimationFrame(render)
+}
+
+watch(() => [props.position?.x, props.position?.y, props.position?.z], () => {
+  if (!machine) return
+  target = mapGigabot4Position(props.position, props.volume, machine.nozzleHeight)
+  if (!props.showTrail || frame === null) return
+  if (trailCount === maxTrailPoints) {
+    trail.copyWithin(0, 3)
+    trailCount--
+  }
+  trail.set([target.x, props.position.z, target.z], trailCount++ * 3)
+  trailAttribute.needsUpdate = true
+  trailLine.geometry.setDrawRange(0, trailCount)
+})
+watch(() => props.enabled, (enabled) => {
+  if (!enabled) {
+    cancelTargetDrag()
+    if (props.jogPoints && previewTarget.value) togglePreviewTarget()
+  }
+  if (isCad.value) syncCadPreview()
+  else syncAnimation()
+})
+watch(() => props.showTrail, clearTrail)
+watch(showPanels, (visible) => { if (machine) machine.enclosure.visible = visible })
+onMounted(createScene)
+function disposeScene(root) {
+  const resources = new Set()
+  root?.traverse((object) => {
+    if (object.isInstancedMesh) resources.add(object)
+    const { geometry, material } = object
+    if (geometry) resources.add(geometry)
+    if (material) resources.add(material)
+    if (material?.map) resources.add(material.map)
+  })
+  for (const resource of resources) resource.dispose()
+}
+
+onBeforeUnmount(() => {
+  disposed = true
+  if (targetDrag) finishTargetDrag()
+  cadLoad?.abort()
+  if (frame !== null) cancelAnimationFrame(frame)
+  stopCadFrames()
+  document.removeEventListener('visibilitychange', syncAnimation)
+  document.removeEventListener('visibilitychange', syncCadPreview)
+  observer?.disconnect()
+  controls?.dispose()
+  disposeScene(scene)
+  renderer?.dispose()
+  renderer?.domElement.remove()
+})
+</script>
+
+<style scoped>
+.cad-motion { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 19px; }
+.cad-motion p { flex-basis: 100%; }
+.cad-motion label { display: grid; flex: 1 1 110px; gap: 5px; font-size: 12px; }
+.cad-motion input { width: 100%; accent-color: #4bd8c5; }
+.cad-motion .cad-follow { display: flex; flex: none; align-items: center; }
+.cad-motion .cad-follow input { width: auto; }
+.cad-motion .emergency-stop { color: #ffd1d1; border-color: #df6969; }
+</style>

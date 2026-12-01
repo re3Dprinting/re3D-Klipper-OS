@@ -1,0 +1,8 @@
+node_modules/
+.vite/
+dist/
+.env.local
+.env.*.local
+.venv/
+__pycache__/
+/public/cad/*.glb

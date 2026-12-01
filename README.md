@@ -6,6 +6,8 @@ A ready-to-flash Raspberry Pi operating system built around re:3D's large-format
 
 Based on Debian Bookworm, [FullPageOS](https://github.com/guysoft/FullPageOS), and [CustomPiOS](https://github.com/guysoft/CustomPiOS), with fresh images built by GitHub Actions on every push.
 
+For the standalone, browser-only Gigabot 4 visualization preview, see [Digital Twin](./digital-twin/README.md). It is not part of the Raspberry Pi image or touchscreen.
+
 ## Features
 
 <details>
