@@ -38,9 +38,9 @@
               </span>
               {{ fan.label }}
             </span>
-            <b :title="fan.detail">{{ fan.rpm !== null ? Math.round(fan.rpm) + ' RPM' : fan.output }}</b>
+            <b :title="fan.detail">{{ fan.display }}</b>
           </div>
-          <small>Shared fan outputs. PWM-only rotation is illustrative.</small>
+          <small>Shared outputs. Estimated RPM uses the fan rating and PWM.</small>
         </div>
       </div>
     </div>
@@ -132,6 +132,7 @@ const props = defineProps({
   showTrail: { type: Boolean, default: true },
   heaters: { type: Object, default: () => ({}) },
   fans: { type: Object, default: () => ({}) },
+  partFanRatedRpm: { type: Number, default: null },
   driveSample: { type: Object, default: null },
   driveMmPerRev: { type: Array, default: () => [] },
   motors: { type: Object, default: () => ({}) },
@@ -584,7 +585,7 @@ function syncFanAnimation() {
 function applyPlaybackRotations(sample) {
   if (!props.program || !props.enabled || document.hidden) return
   const { dutySeconds } = samplePartCooling(props.program, props.simulationTime)
-  fanAnimation?.setPlayback(dutySeconds)
+  fanAnimation?.setPlayback(dutySeconds, props.partFanRatedRpm)
   extruderGears?.setAngles(...playbackDriveAngles(props.program, sample, props.driveMmPerRev))
 }
 

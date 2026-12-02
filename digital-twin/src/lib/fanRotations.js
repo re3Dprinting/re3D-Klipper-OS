@@ -1,7 +1,7 @@
 import { BufferGeometry, Float32BufferAttribute, Mesh, Vector3 } from 'three'
 
 const turn = Math.PI * 2
-// Without a tachometer, PWM indicates output only. Use a readable visual rate.
+// A fan without tachometer or nominal RPM uses a readable visual rate.
 const illustrativeTurnsPerSecond = 2
 
 export function cadFanAnchors(carriage) {
@@ -72,15 +72,17 @@ export function createCadFans(carriage) {
     for (const rotor of rotors) {
       const reading = readings.find(({ id }) => id === rotor.fan)
       if (!reading?.running) continue
-      const turnsPerSecond = Number.isFinite(reading.rpm) ? reading.rpm / 60 : reading.speed * illustrativeTurnsPerSecond
+      const rpm = reading.rpm ?? reading.estimatedRpm
+      const turnsPerSecond = Number.isFinite(rpm) ? rpm / 60 : reading.speed * illustrativeTurnsPerSecond
       rotor.angle = (rotor.angle + turn * turnsPerSecond * elapsed) % turn
       rotor.mount.quaternion.setFromAxisAngle(rotor.normal, rotor.angle)
     }
   }
-  function setPlayback(dutySeconds) {
+  function setPlayback(dutySeconds, ratedRpm) {
     stop()
+    const turnsPerSecond = Number.isFinite(ratedRpm) && ratedRpm > 0 ? ratedRpm / 60 : illustrativeTurnsPerSecond
     for (const rotor of rotors) {
-      rotor.angle = rotor.fan === 'part_cooling' ? (turn * illustrativeTurnsPerSecond * dutySeconds) % turn : 0
+      rotor.angle = rotor.fan === 'part_cooling' ? (turn * turnsPerSecond * dutySeconds) % turn : 0
       rotor.mount.quaternion.setFromAxisAngle(rotor.normal, rotor.angle)
     }
   }

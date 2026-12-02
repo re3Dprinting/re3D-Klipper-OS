@@ -59,13 +59,47 @@ test('the four original GB4 impellers rotate on their shafts with the guards and
 })
 
 test('fan RPM overrides PWM including measured stall and coast; absent tach remains explicit', () => {
-  const [coasting, stalled] = fanReadings({ hotend_cooling: { rpm: 120, speed: 0 }, part_cooling: { rpm: 0, speed: 1 } }, true)
+  const [coasting, stalled] = fanReadings({
+    hotend_cooling: { rpm: 120, speed: 0, rated_rpm: 13000 }, part_cooling: { rpm: 0, speed: 1, rated_rpm: 13000 },
+  }, true)
   assert.equal(coasting.running, true)
   assert.match(coasting.detail, /120 RPM measured/)
   assert.equal(stalled.running, false)
+  assert.equal(stalled.estimatedRpm, null)
+  assert.match(stalled.detail, /0 RPM measured/)
   const [fallback] = fanReadings({ hotend_cooling: { speed: 0.25 } }, true)
   assert.equal(fallback.rpm, null)
   assert.match(fallback.detail, /25% PWM · RPM unavailable/)
   assert.equal(createCadFans(new Group()).rotors.length, 0)
   assert.equal(fanReadings({ hotend_cooling: { rpm: 120 } }, false)[0].running, false)
+})
+
+test('rated fans use PWM times nominal RPM on the original rotors and during file seeks', async () => {
+  const { fans } = await fanAssembly()
+  const readings = fanReadings({
+    hotend_cooling: { speed: 1, rated_rpm: 13000 }, part_cooling: { speed: 0.5, rated_rpm: 13000 },
+  }, true)
+  const [hotend, parts] = readings
+  assert.equal(hotend.estimatedRpm, 13000)
+  assert.equal(parts.estimatedRpm, 6500)
+  assert.equal(parts.rpm, null)
+  assert.match(parts.detail, /RPM estimated · 50% PWM/)
+  assert.match(parts.display, /RPM est\./)
+  assert.equal(parseFloat(parts.period), 60 / 6500)
+  const turn = 2 * Math.PI, elapsed = 1 / 120
+  fans.update(readings, 0)
+  fans.update(readings, elapsed)
+  for (const { fan, angle } of fans.rotors) {
+    const expectedRpm = fan === 'hotend_cooling' ? 13000 : 6500
+    assert.ok(Math.abs(angle - (elapsed * expectedRpm / 60 * turn) % turn) < 1e-12)
+  }
+  fans.setPlayback(0.5 * elapsed, 13000)
+  assert.ok(Math.abs(fans.rotors[2].angle - (elapsed * 6500 / 60 * turn) % turn) < 1e-12)
+  const channel = values => fanReadings({ hotend_cooling: values }, true)[0]
+  assert.equal(channel({ speed: 0, rated_rpm: 13000 }).estimatedRpm, 0)
+  assert.equal(channel({ rated_rpm: 13000 }).estimatedRpm, null)
+  for (const rated_rpm of [null, 0, -1, Infinity, '13000']) {
+    assert.equal(channel({ speed: 0.5, rated_rpm }).estimatedRpm, null)
+  }
+  assert.equal(fanReadings({ hotend_cooling: { speed: 1, rated_rpm: 13000 } }, false)[0].estimatedRpm, null)
 })

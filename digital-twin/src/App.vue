@@ -37,7 +37,7 @@
             :motion-sample-time="program ? null : state.motion.sample_time_ms" :motion-sample-age="program ? null : state.motion.sample_age_ms"
             :enabled="renderEnabled" :show-trail="!program && trailEnabled"
             :heaters="program ? emptyReadings : state.heaters" :active-extruder="program ? null : state.motion.active_extruder"
-            :fans="program ? emptyReadings : state.fans"
+            :fans="program ? emptyReadings : state.fans" :part-fan-rated-rpm="playbackProfile?.partFanRatedRpm"
             :motors="program ? emptyReadings : state.motion.motors"
             :drive-sample="driveSample" :drive-mm-per-rev="playbackProfile?.drivePitches ?? liveDrivePitches"
             :telemetry-available="!program && streaming"
@@ -226,7 +226,7 @@ async function openGcode(event) {
   loadingFile.value = file.name
   const { machine, motion } = state.value
   const profile = playbackProfile.value ?? { machine, minimum: motion.axis_minimum, maximum: motion.axis_maximum,
-    drivePitches: liveDrivePitches.value }
+    drivePitches: liveDrivePitches.value, partFanRatedRpm: state.value.fans?.part_cooling?.rated_rpm }
   const request = new AbortController()
   localRead = request
   try {

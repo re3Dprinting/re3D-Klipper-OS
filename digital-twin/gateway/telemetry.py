@@ -83,7 +83,7 @@ def merge_status(cache, delta):
             })
 
 
-def normalize(machine, source, status, upstream, klipper, heaters):
+def normalize(machine, source, status, upstream, klipper, heaters, fan_ratings=None):
     toolhead = status.get("toolhead", {})
     motion = status.get("motion_report", {})
     job = status.get("print_stats", {})
@@ -117,8 +117,10 @@ def normalize(machine, source, status, upstream, klipper, heaters):
         name = next((name for name in names if name in status), None)
         fan_speed = number(status.get(name, {}).get("speed"))
         rpm = number(status.get(name, {}).get("rpm"))
+        rating = number(mapping(fan_ratings).get(key))
         fans[key] = {"speed": fan_speed if fan_speed is not None and 0 <= fan_speed <= 1 else None,
                      "rpm": rpm if rpm is not None and rpm >= 0 else None,
+                     "rated_rpm": rating if rating is not None and rating > 0 else None,
                      "source": name}
     steppers = mapping(mapping(status.get("stepper_enable")).get("steppers"))
     homed = text(toolhead.get("homed_axes"), 3)
@@ -161,7 +163,8 @@ def normalize(machine, source, status, upstream, klipper, heaters):
 
 
 class Gateway:
-    def __init__(self, url, machine, source="moonraker", api_key=None, jog=None, drive_gear_ratio=None):
+    def __init__(self, url, machine, source="moonraker", api_key=None, jog=None, drive_gear_ratio=None,
+                 fan_rated_rpm=None):
         self.url = url
         self.machine = machine
         self.source = source
@@ -184,6 +187,7 @@ class Gateway:
         self.job_id = None
         self.active_downloads = 0
         self.drive_gear_ratio = drive_gear_ratio
+        self.fan_ratings = dict(zip(("hotend_cooling", "part_cooling"), fan_rated_rpm or ()))
         self.extruder_drives = drive_calibration({}, drive_gear_ratio)
         self.calibration_task = None
 
@@ -218,7 +222,8 @@ class Gateway:
                 for alias, obj in (("nozzle", "extruder"), ("nozzle_right", "extruder1"), ("bed", "heater_bed"))
             }
             self.thermal_sample = now
-        packet = normalize(self.machine, self.source, self.status, self.upstream, self.klipper, self.heaters)
+        packet = normalize(self.machine, self.source, self.status, self.upstream, self.klipper, self.heaters,
+                           self.fan_ratings)
         packet["job"]["id"] = self.available_job_id()
         packet["motion"]["sample_time_ms"] = self.motion_sample_ms
         packet["motion"]["sample_age_ms"] = (
@@ -467,6 +472,17 @@ def add_drive_gear_argument(parser):
                              "when its Klipper config does not declare gear_ratio")
 
 
+def add_fan_rating_argument(parser):
+    def rpm(value):
+        result = int(value)
+        if not 0 < result <= 2**53:
+            raise argparse.ArgumentTypeError("expected a positive RPM rating")
+        return result
+
+    parser.add_argument("--fan-rated-rpm", nargs=2, metavar=("HOTEND", "PART"), type=rpm,
+                        help="Nominal full-speed RPM for the hotend and part-cooling fans")
+
+
 def arguments():
     parser = argparse.ArgumentParser(description="Loopback-only telemetry gateway with optional guarded XY jog")
     upstream = parser.add_mutually_exclusive_group(required=True)
@@ -474,6 +490,7 @@ def arguments():
     upstream.add_argument("--demo", action="store_true", help="Use a local simulated Moonraker server")
     parser.add_argument("--port", type=int, default=8765)
     add_drive_gear_argument(parser)
+    add_fan_rating_argument(parser)
     parser.add_argument("--machine-id", default="GB4-demo")
     parser.add_argument("--xy-jog-calibration", type=Path, help="Enable guarded physical XY jog with a calibration or explicit commissioning JSON")
     parser.add_argument("--volume", type=float, nargs=3, metavar=("X", "Y", "Z"),
@@ -500,7 +517,8 @@ async def run(args):
 
     async def run_gateway(url, source, key=None):
         async with listen(Gateway(url, machine, source, key, jog=args.jog,
-                                  drive_gear_ratio=args.drive_gear_ratio), args.port) as server:
+                                  drive_gear_ratio=args.drive_gear_ratio,
+                                  fan_rated_rpm=args.fan_rated_rpm), args.port) as server:
             LOG.info("Listening at ws://127.0.0.1:%s/telemetry (%s)", server.sockets[0].getsockname()[1], source)
             await server.serve_forever()
 

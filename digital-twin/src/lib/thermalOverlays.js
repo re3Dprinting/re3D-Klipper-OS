@@ -42,15 +42,25 @@ export function fanReadings(fans, available) {
     { id: 'hotend_cooling', label: 'Hotend cooling' },
     { id: 'part_cooling', label: 'Part cooling' },
   ].map((fan) => {
-    const value = fans?.[fan.id]?.speed
+    const channel = fans?.[fan.id]
+    const value = channel?.speed
     const speed = available && Number.isFinite(value) && value >= 0 && value <= 1 ? value : null
-    const tach = fans?.[fan.id]?.rpm
+    const tach = channel?.rpm
     const rpm = available && Number.isFinite(tach) && tach >= 0 ? tach : null
+    const rated = channel?.rated_rpm
+    const estimatedRpm = rpm === null && speed !== null && Number.isFinite(rated) && rated > 0 ? speed * rated : null
+    const shaftRpm = rpm ?? estimatedRpm
     const output = speed === null ? 'Unknown' : speed === 0 ? 'Off' : `${Math.max(1, Math.round(speed * 100))}%`
-    const detail = rpm !== null ? `${Math.round(rpm).toLocaleString()} RPM measured${speed === null ? '' : ` · ${Math.round(speed * 100)}% PWM`}`
-      : speed !== null ? `${Math.round(speed * 100)}% PWM · RPM unavailable` : 'Unavailable'
-    return { ...fan, speed, rpm, running: rpm !== null ? rpm > 0 : speed !== null && speed > 0,
-      output, detail, period: `${rpm > 0 ? 60 / rpm : 0.5 / Math.max(speed ?? 0, 0.1)}s` }
+    const pwm = speed === null ? '' : `${Math.round(speed * 100)}% PWM`
+    let detail = pwm ? `${pwm} · RPM unavailable` : 'Unavailable'
+    let display = output
+    if (shaftRpm !== null) {
+      const reading = `${Math.round(shaftRpm).toLocaleString()} RPM`
+      display = rpm !== null ? reading : `${reading} est.`
+      detail = `${reading} ${rpm !== null ? 'measured' : 'estimated'}${pwm ? ' · ' + pwm : ''}`
+    }
+    return { ...fan, speed, rpm, estimatedRpm, running: shaftRpm !== null ? shaftRpm > 0 : speed !== null && speed > 0,
+      output, display, detail, period: `${shaftRpm > 0 ? 60 / shaftRpm : 0.5 / Math.max(speed ?? 0, 0.1)}s` }
   })
 }
 

@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from gateway.extruder_drives import drive_calibration, read_drive_calibration
-from gateway.telemetry import Gateway, add_drive_gear_argument
+from gateway.telemetry import Gateway, add_drive_gear_argument, add_fan_rating_argument
 
 
 class DriveTelemetryTest(unittest.TestCase):
@@ -83,3 +83,29 @@ class DriveTelemetryTest(unittest.TestCase):
         self.assertEqual(parser.parse_args(["--drive-gear-ratio", "1", "5.18"]).drive_gear_ratio, [1, 5.18])
         with self.assertRaises(argparse.ArgumentError):
             parser.parse_args(["--drive-gear-ratio", "nan", "1"])
+
+    def test_fan_rating_profile_is_independent_of_command_and_tachometer(self):
+        update = {"fan": {"speed": 0.5}, "heater_fan e0e1_heater_block_fan": {"speed": 1, "rpm": 8500}}
+        for ratings, hotend, part in ((None, None, None), ((13000, 11000), 13000, 11000)):
+            gateway = Gateway("", {}, fan_rated_rpm=ratings)
+            gateway.update_status(update, 0, 0)
+            fans = gateway.snapshot(0)["fans"]
+            self.assertEqual(fans["hotend_cooling"]["rated_rpm"], hotend)
+            self.assertEqual(fans["hotend_cooling"]["rpm"], 8500)
+            self.assertEqual(fans["part_cooling"]["rated_rpm"], part)
+            self.assertEqual(fans["part_cooling"]["speed"], 0.5)
+            self.assertIsNone(fans["part_cooling"]["rpm"])
+            gateway.reset("disconnected")
+            fan = gateway.snapshot(1)["fans"]["hotend_cooling"]
+            self.assertEqual(fan["rated_rpm"], hotend)
+            self.assertIsNone(fan["speed"])
+            self.assertIsNone(fan["rpm"])
+
+    def test_cli_fan_ratings_expect_two_positive_integers(self):
+        parser = argparse.ArgumentParser(exit_on_error=False)
+        add_fan_rating_argument(parser)
+        self.assertIsNone(parser.parse_args([]).fan_rated_rpm)
+        self.assertEqual(parser.parse_args(["--fan-rated-rpm", "13000", "11000"]).fan_rated_rpm, [13000, 11000])
+        for invalid in (["0", "2"], ["2", "-100"], ["NaN", "100"], ["8000"], ["1", "1e30"]):
+            with self.subTest(invalid=invalid), self.assertRaises(argparse.ArgumentError):
+                parser.parse_args(["--fan-rated-rpm", *invalid])
