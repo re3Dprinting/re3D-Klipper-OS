@@ -2,6 +2,7 @@ import argparse
 import asyncio
 from contextlib import suppress
 from datetime import datetime, timezone
+from http.client import HTTPException
 import json
 import logging
 import math
@@ -14,6 +15,7 @@ from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 from websockets.exceptions import WebSocketException
 from .active_gcode import send_active_gcode, valid_filename
+from .extruder_drives import drive_calibration, read_drive_calibration
 from .jog import JogCalibration, emergency_stop, execute_xy_jog
 
 
@@ -33,7 +35,7 @@ OBJECTS = {
     "extruder1": ["temperature", "target"],
     "heater_bed": ["temperature", "target"],
     "webhooks": ["state"],
-    **{name: ["speed"] for names in FAN_OBJECTS.values() for name in names},
+    **{name: ["speed", "rpm"] for names in FAN_OBJECTS.values() for name in names},
 }
 LOCAL_ORIGINS = [f"http://{host}:{port}" for host in ("127.0.0.1", "localhost")
                  for port in (5173, 4173)]
@@ -114,7 +116,9 @@ def normalize(machine, source, status, upstream, klipper, heaters):
     for key, names in FAN_OBJECTS.items():
         name = next((name for name in names if name in status), None)
         fan_speed = number(status.get(name, {}).get("speed"))
+        rpm = number(status.get(name, {}).get("rpm"))
         fans[key] = {"speed": fan_speed if fan_speed is not None and 0 <= fan_speed <= 1 else None,
+                     "rpm": rpm if rpm is not None and rpm >= 0 else None,
                      "source": name}
     steppers = mapping(mapping(status.get("stepper_enable")).get("steppers"))
     homed = text(toolhead.get("homed_axes"), 3)
@@ -137,6 +141,7 @@ def normalize(machine, source, status, upstream, klipper, heaters):
             "print_position": print_position,
             "homed_axes": text(toolhead.get("homed_axes"), 3), "speed_mm_s": speed,
             "extruding": extrusion > 0 if extrusion is not None else None,
+            "extruder_velocity_mm_s": extrusion,
             "active_extruder": text(toolhead.get("extruder"), 32),
             "axis_minimum": coordinates(toolhead.get("axis_minimum")),
             "axis_maximum": coordinates(toolhead.get("axis_maximum")),
@@ -156,7 +161,7 @@ def normalize(machine, source, status, upstream, klipper, heaters):
 
 
 class Gateway:
-    def __init__(self, url, machine, source="moonraker", api_key=None, jog=None):
+    def __init__(self, url, machine, source="moonraker", api_key=None, jog=None, drive_gear_ratio=None):
         self.url = url
         self.machine = machine
         self.source = source
@@ -172,18 +177,38 @@ class Gateway:
         self.heaters = None
         self.thermal_sample = 0
         self.motion_sample_ms = None
+        self.extruder_sample_ms = None
+        self.extruder_position_mm = None
+        self.extruder_position_ms = None
         self.motion_clock_offset = None
         self.job_id = None
         self.active_downloads = 0
+        self.drive_gear_ratio = drive_gear_ratio
+        self.extruder_drives = drive_calibration({}, drive_gear_ratio)
+        self.calibration_task = None
 
     def reset(self, upstream, klipper="unknown"):
         self.status.clear()
         self.heaters = None
         self.motion_sample_ms = None
+        self.extruder_sample_ms = None
+        self.extruder_position_mm = None
+        self.extruder_position_ms = None
         self.motion_clock_offset = None
         self.job_id = None
         self.upstream = upstream
         self.klipper = klipper
+        if self.calibration_task is not None:
+            self.calibration_task.cancel()
+            self.calibration_task = None
+        self.extruder_drives = drive_calibration({}, self.drive_gear_ratio)
+
+    async def load_drive_calibration(self):
+        try:
+            self.extruder_drives = await asyncio.to_thread(
+                read_drive_calibration, self.url, self.headers, self.drive_gear_ratio)
+        except (OSError, HTTPException, ValueError, KeyError, TypeError, OverflowError) as error:
+            LOG.warning("Extruder calibration unavailable (%s); continuing telemetry", type(error).__name__)
 
     def snapshot(self, now):
         if self.heaters is None or now - self.thermal_sample >= 1:
@@ -199,6 +224,16 @@ class Gateway:
         packet["motion"]["sample_age_ms"] = (
             max(0, now * 1000 - self.motion_sample_ms) if self.motion_sample_ms is not None else None
         )
+        packet["motion"]["extruder_drives"] = self.extruder_drives
+        packet["motion"]["extruder_sample_time_ms"] = self.extruder_sample_ms
+        packet["motion"]["extruder_sample_age_ms"] = (
+            max(0, now * 1000 - self.extruder_sample_ms) if self.extruder_sample_ms is not None else None
+        )
+        packet["motion"]["extruder_position_mm"] = self.extruder_position_mm
+        packet["motion"]["extruder_position_time_ms"] = self.extruder_position_ms
+        packet["motion"]["extruder_position_age_ms"] = (
+            max(0, now * 1000 - self.extruder_position_ms) if self.extruder_position_ms is not None else None
+        )
         return packet
 
     def update_status(self, delta, eventtime, now):
@@ -206,7 +241,14 @@ class Gateway:
         old_file, old_state = old_job.get("filename"), old_job.get("state")
         old_elapsed = number(old_job.get("print_duration"))
         old_size = byte_offset(self.status.get("virtual_sdcard", {}).get("file_size"))
+        old_tool = self.status.get("toolhead", {}).get("extruder")
         merge_status(self.status, delta)
+        motion_update = mapping(delta.get("motion_report"))
+        if old_tool != self.status.get("toolhead", {}).get("extruder"):
+            if "live_extruder_velocity" not in motion_update:
+                self.status.get("motion_report", {}).pop("live_extruder_velocity", None)
+                self.extruder_sample_ms = None
+            self.extruder_position_mm = self.extruder_position_ms = None
         if "state" in mapping(delta.get("webhooks")):
             self.klipper = text(self.status["webhooks"]["state"], 32) or "unknown"
         job = self.status.get("print_stats", {})
@@ -221,13 +263,24 @@ class Gateway:
               (old_size and size and old_size != size)):
             self.job_id = uuid4().hex
         eventtime = number(eventtime)
-        if "live_position" in mapping(delta.get("motion_report")):
+        if "live_position" in motion_update or "live_extruder_velocity" in motion_update:
+            sample_ms = now * 1000
             if eventtime is not None:
                 if self.motion_clock_offset is None:
                     self.motion_clock_offset = now - eventtime
-                self.motion_sample_ms = (eventtime + self.motion_clock_offset) * 1000
-            else:
-                self.motion_sample_ms = now * 1000
+                sample_ms = (eventtime + self.motion_clock_offset) * 1000
+            previous_e = self.extruder_position_mm
+            if "live_position" in motion_update:
+                self.motion_sample_ms = sample_ms
+                axes = motion_update["live_position"]
+                self.extruder_position_mm = number(axes[3]) if isinstance(axes, list) and len(axes) > 3 else None
+                self.extruder_position_ms = sample_ms if self.extruder_position_mm is not None else None
+            velocity = number(self.status["motion_report"].get("live_extruder_velocity"))
+            if velocity is None:
+                self.extruder_sample_ms = None
+            elif ("live_extruder_velocity" in motion_update or
+                  (self.extruder_position_mm is not None and self.extruder_position_mm != previous_e)):
+                self.extruder_sample_ms = sample_ms
 
     def available_job_id(self):
         return self.job_id if self.upstream == "connected" and self.klipper == "ready" else None
@@ -264,6 +317,8 @@ class Gateway:
                                    asyncio.get_running_loop().time())
                 self.klipper = text(self.status.get("webhooks", {}).get("state"), 32) or "unknown"
                 self.heaters = None
+                if self.source == "moonraker" and self.klipper == "ready":
+                    self.calibration_task = asyncio.create_task(self.load_drive_calibration())
             elif method in ("notify_klippy_disconnected", "notify_klippy_shutdown"):
                 subscribed = False
                 deadline = None
@@ -377,7 +432,8 @@ class Gateway:
             while True:
                 now = loop.time()
                 packet = self.snapshot(now)
-                comparison = {**packet, "motion": {**packet["motion"], "sample_age_ms": None}}
+                comparison = {**packet, "motion": {**packet["motion"], "sample_age_ms": None,
+                                                   "extruder_sample_age_ms": None, "extruder_position_age_ms": None}}
                 if comparison != previous or now - last_sent >= HEARTBEAT_INTERVAL:
                     stamp = datetime.now(timezone.utc).isoformat()
                     async with asyncio.timeout(1):
@@ -399,12 +455,25 @@ def listen(gateway, port):
                  max_queue=1, write_limit=4096, close_timeout=1, compression=None)
 
 
+def add_drive_gear_argument(parser):
+    def ratio(value):
+        result = float(value)
+        if not math.isfinite(result) or result <= 0:
+            raise argparse.ArgumentTypeError("expected positive motor turns per output revolution")
+        return result
+
+    parser.add_argument("--drive-gear-ratio", nargs=2, metavar=("LEFT", "RIGHT"), type=ratio,
+                        help="Measured motor turns per filament-drive revolution for each tool, "
+                             "when its Klipper config does not declare gear_ratio")
+
+
 def arguments():
     parser = argparse.ArgumentParser(description="Loopback-only telemetry gateway with optional guarded XY jog")
     upstream = parser.add_mutually_exclusive_group(required=True)
     upstream.add_argument("--moonraker", help="Moonraker WebSocket URL, including /websocket")
     upstream.add_argument("--demo", action="store_true", help="Use a local simulated Moonraker server")
     parser.add_argument("--port", type=int, default=8765)
+    add_drive_gear_argument(parser)
     parser.add_argument("--machine-id", default="GB4-demo")
     parser.add_argument("--xy-jog-calibration", type=Path, help="Enable guarded physical XY jog with a calibration or explicit commissioning JSON")
     parser.add_argument("--volume", type=float, nargs=3, metavar=("X", "Y", "Z"),
@@ -430,7 +499,8 @@ async def run(args):
                "volume": dict(zip("xyz", args.volume))}
 
     async def run_gateway(url, source, key=None):
-        async with listen(Gateway(url, machine, source, key, jog=args.jog), args.port) as server:
+        async with listen(Gateway(url, machine, source, key, jog=args.jog,
+                                  drive_gear_ratio=args.drive_gear_ratio), args.port) as server:
             LOG.info("Listening at ws://127.0.0.1:%s/telemetry (%s)", server.sockets[0].getsockname()[1], source)
             await server.serve_forever()
 

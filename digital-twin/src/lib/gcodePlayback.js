@@ -55,7 +55,11 @@ export function parseGcode(text, options = {}) {
   let relative = false, relativeE = false, plane = 17
   let width = null, height = null, duration = 0, spatialMoveCount = 0, extrusionMoveCount = 0
   const retracted = new Map()
+  const partCooling = []
   const moves = []
+  // Signed travel at each move boundary. Logical E resets do not turn a drive.
+  const filamentTravel = [0, 0]
+  let flowFactor = 1
   let bounds = null
   let lineNumber = 0
   let sourceEndByte = 0
@@ -68,13 +72,16 @@ export function parseGcode(text, options = {}) {
     e = 0
   }
 
-  function append(end, seconds, extruding, beadWidth = width) {
+  function append(end, seconds, extruding, beadWidth = width, deltaE = 0) {
     if (!(seconds > 0)) return
     if (moves.length >= MAX_MOVES || !Number.isFinite(duration + seconds) || duration + seconds === duration) {
       throw new Error(`G-code exceeds the preview limit at line ${lineNumber.toLocaleString()}`)
     }
     const start = position
     const endTime = duration + seconds
+    const last = filamentTravel.length - 2
+    filamentTravel.push(filamentTravel[last] + (tool === 0 ? deltaE * flowFactor : 0),
+      filamentTravel[last + 1] + (tool === 1 ? deltaE * flowFactor : 0))
     moves.push({ start, end, startTime: duration, endTime, extruding, tool, width: beadWidth, height, lineNumber, sourceEndByte })
     if (start.x !== end.x || start.y !== end.y || start.z !== end.z) {
       spatialMoveCount++
@@ -94,7 +101,7 @@ export function parseGcode(text, options = {}) {
     const debt = retracted.get(tool) ?? 0
     retracted.set(tool, Math.max(0, debt - deltaE))
     if (distance <= EPS) {
-      append(end, Math.abs(deltaE) / speed, false)
+      append(end, Math.abs(deltaE) / speed, false, width, deltaE)
       return
     }
     const seconds = distance / speed
@@ -110,10 +117,10 @@ export function parseGcode(text, options = {}) {
     // only after the retracted filament has been recovered.
     if (debt > EPS && deltaE > debt + EPS) {
       const fraction = debt / deltaE
-      append(interpolate(position, end, fraction), seconds * fraction, false)
-      append(end, seconds * (1 - fraction), true, beadWidth)
+      append(interpolate(position, end, fraction), seconds * fraction, false, width, deltaE * fraction)
+      append(end, seconds * (1 - fraction), true, beadWidth, deltaE * (1 - fraction))
     } else {
-      append(end, seconds, deltaE > debt + EPS, beadWidth)
+      append(end, seconds, deltaE > debt + EPS, beadWidth, deltaE)
     }
   }
 
@@ -153,6 +160,18 @@ export function parseGcode(text, options = {}) {
       params[match[1].toLowerCase()] = value
     }
     switch (command) {
+      case 'M106': case 'M107': {
+        // The GB4 part-cooling pair shares Klipper's primary fan output.
+        if (params.p !== undefined && params.p !== 0) continue
+        const speed = command === 'M107' ? 0 : Math.max(0, Math.min(1, (params.s ?? 255) / 255))
+        const last = partCooling.at(-1)
+        if (speed !== (last?.speed ?? 0)) {
+          const dutySeconds = last ? last.dutySeconds + last.speed * (duration - last.time) : 0
+          if (last?.time === duration) last.speed = speed
+          else partCooling.push({ time: duration, speed, dutySeconds })
+        }
+        continue
+      }
       case 'G90': relative = false; continue
       case 'G91': relative = true; continue
       case 'M82': relativeE = false; continue
@@ -161,6 +180,7 @@ export function parseGcode(text, options = {}) {
       case 'G21': scale = 1; continue
       case 'G17': case 'G18': case 'G19': plane = Number(head[2]); continue
       case 'M220': if (params.s > 0) speedFactor = params.s / 100; continue
+      case 'M221': if (params.s > 0) flowFactor = params.s / 100; continue
       case 'G4':
         append(position, (params.p ?? 0) / 1000 + (params.s ?? 0), false)
         continue
@@ -220,7 +240,24 @@ export function parseGcode(text, options = {}) {
       segment(point, deltaE / arc.count, length / arc.count)
     }
   }
-  return { moves, duration, bounds, spatialMoveCount, extrusionMoveCount, sourceByteLength: sourceEndByte }
+  return { moves, duration, bounds, spatialMoveCount, extrusionMoveCount, sourceByteLength: sourceEndByte,
+    filamentTravel: Float64Array.from(filamentTravel), partCooling }
+}
+
+// Integral of commanded fan duty over the file's timeline. This keeps the
+// illustrated rotor phase deterministic when a user pauses or seeks backward.
+export function samplePartCooling(program, seconds) {
+  const events = program?.partCooling
+  const time = Math.max(0, Math.min(program?.duration ?? 0, Number(seconds) || 0))
+  let low = 0, high = events?.length ?? 0
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    if (events[mid].time <= time) low = mid + 1
+    else high = mid
+  }
+  const event = events?.[low - 1]
+  return event ? { speed: event.speed, dutySeconds: event.dutySeconds + event.speed * (time - event.time) }
+    : { speed: 0, dutySeconds: 0 }
 }
 
 export function samplePlayback(program, seconds) {

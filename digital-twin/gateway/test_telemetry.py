@@ -188,10 +188,10 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
                 async with connect(endpoint, origin=ORIGIN) as first, connect(endpoint, origin=ORIGIN) as second:
                     ready = lambda packet: packet["connection"]["klipper"] == "ready"
                     one, two = await asyncio.gather(until(first, ready), until(second, ready))
-                    self.assertEqual({**one["motion"], "sample_age_ms": None},
-                                     {**two["motion"], "sample_age_ms": None})
-                    self.assertGreaterEqual(one["motion"]["sample_age_ms"], 0)
-                    self.assertGreaterEqual(two["motion"]["sample_age_ms"], 0)
+                    for age in ("sample_age_ms", "extruder_sample_age_ms", "extruder_position_age_ms"):
+                        self.assertGreaterEqual(one["motion"].pop(age), 0)
+                        self.assertGreaterEqual(two["motion"].pop(age), 0)
+                    self.assertEqual(one["motion"], two["motion"])
                     self.assertEqual(one["source"], "simulated-moonraker")
                     self.assertEqual(one["fans"]["part_cooling"]["speed"], 0.65)
                     self.assertEqual(one["fans"]["hotend_cooling"]["speed"], 1.0)

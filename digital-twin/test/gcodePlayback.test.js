@@ -1,6 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseGcode, samplePlayback } from '../src/lib/gcodePlayback.js'
+import { parseGcode, samplePartCooling, samplePlayback } from '../src/lib/gcodePlayback.js'
+
+test('offline part fans track primary fan output and retain their phase across pauses and seeks', () => {
+  const program = parseGcode('G4 S1\nM106 S64\nM106 S127.5\nG4 S2\nM106 P2 S255\nM107 P2\nG4 S1\nM107\nG4 S2\nM106\nG4 S1')
+  assert.equal(program.partCooling.length, 3)
+  assert.deepEqual(samplePartCooling(program, 0), {speed:0, dutySeconds:0})
+  assert.deepEqual(samplePartCooling(program, 3), {speed:0.5, dutySeconds:1})
+  assert.deepEqual(samplePartCooling(program, 5), {speed:0, dutySeconds:1.5})
+  assert.deepEqual(samplePartCooling(program, 20), {speed:1, dutySeconds:2.5})
+  assert.deepEqual(samplePartCooling(program, 2), {speed:0.5, dutySeconds:0.5})
+  assert.deepEqual(samplePartCooling({}, 0), {speed:0, dutySeconds:0})
+})
 
 function near(actual, expected) {
   assert.ok(Math.abs(actual - expected) < 1e-7, `${actual} != ${expected}`)

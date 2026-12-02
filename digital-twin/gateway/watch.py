@@ -12,7 +12,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 import webbrowser
 
-from .telemetry import Gateway, listen
+from .telemetry import Gateway, add_drive_gear_argument, listen
 
 
 class ViewerHandler(SimpleHTTPRequestHandler):
@@ -50,7 +50,8 @@ async def watch(args):
             if args.moonraker:
                 machine = {"model": "GB4", "name": "Gigabot 4", "id": args.machine_id or urlsplit(args.moonraker).hostname,
                            "volume": dict(zip("xyz", args.volume))}
-                gateway = Gateway(args.moonraker, machine, api_key=os.environ.get("RE3D_MOONRAKER_API_KEY"))
+                gateway = Gateway(args.moonraker, machine, api_key=os.environ.get("RE3D_MOONRAKER_API_KEY"),
+                                  drive_gear_ratio=args.drive_gear_ratio)
                 await stack.enter_async_context(listen(gateway, args.port))
             thread = threading.Thread(target=http.serve_forever, daemon=True)
             thread.start()
@@ -76,8 +77,11 @@ def main():
                         help="Vite dist directory or standalone HTML file")
     parser.add_argument("--machine-id", help="Name shown in the viewer")
     parser.add_argument("--volume", type=float, nargs=3, metavar=("X", "Y", "Z"), default=(590, 600, 600))
+    add_drive_gear_argument(parser)
     parser.add_argument("--no-browser", action="store_true", help="Print the viewer address without opening a tab")
     args = parser.parse_args()
+    if args.existing_gateway and args.drive_gear_ratio is not None:
+        parser.error("Pass --drive-gear-ratio to the process running gateway.telemetry.")
     if not 1 <= args.port <= 65535 or args.port == 4173:
         parser.error("Choose a gateway port from 1 to 65535 other than the viewer port 4173.")
     if not all(0 < size <= 3000 for size in args.volume):

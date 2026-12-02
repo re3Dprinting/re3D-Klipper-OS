@@ -53,6 +53,14 @@ During live motion, the viewer buffers about 0.4 seconds of telemetry and draws 
 
 For a gateway that requires a Moonraker API key, set `RE3D_MOONRAKER_API_KEY` in the local gateway environment. Each client fetches only the active print. The viewer and gateway listen on loopback.
 
+### Watch the toolhead
+
+Select **TOOLHEAD** to follow the carriage and see the four original fan rotors and the two filament drive gears. The hotend fan pair and the part-cooling pair follow their respective Klipper outputs. With tachometer feedback, each pair turns at its reported RPM. With PWM alone, the animation indicates commanded output and the readings show that RPM is unavailable.
+
+During a live print, the selected drive feeds or retracts at Klipper's signed filament speed. The other drive holds its angle. The viewer derives gear RPM using the active extruder's filament travel per output revolution. For an extruder with a configured Klipper `gear_ratio`, the reported `rotation_distance` already specifies travel per output revolution. For a gearbox whose reduction is folded into `rotation_distance`, pass `--drive-gear-ratio LEFT RIGHT` to the gateway or launcher, substituting each physical motor-to-hob reduction. Without calibrated output travel the viewer uses an estimate from the original GB4 hob and stock 2.85 mm filament geometry.
+
+Offline playback follows the file's signed E moves for each tool. The part fans follow primary-fan `M106` and `M107` commands and the time slider. The file supplies no tachometer feedback or automatic heat-sink fan speed.
+
 ## Telemetry gateway demo
 
 From the app directory, set up Python 3.11+ and start the gateway with a local Moonraker simulator. No printer is needed:

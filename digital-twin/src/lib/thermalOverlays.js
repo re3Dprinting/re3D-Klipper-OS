@@ -44,9 +44,13 @@ export function fanReadings(fans, available) {
   ].map((fan) => {
     const value = fans?.[fan.id]?.speed
     const speed = available && Number.isFinite(value) && value >= 0 && value <= 1 ? value : null
-    return { ...fan, speed, running: speed !== null && speed > 0,
-      output: speed === null ? 'Unknown' : speed === 0 ? 'Off' : `${Math.max(1, Math.round(speed * 100))}%`,
-      period: `${0.5 / Math.max(speed ?? 0, 0.1)}s` }
+    const tach = fans?.[fan.id]?.rpm
+    const rpm = available && Number.isFinite(tach) && tach >= 0 ? tach : null
+    const output = speed === null ? 'Unknown' : speed === 0 ? 'Off' : `${Math.max(1, Math.round(speed * 100))}%`
+    const detail = rpm !== null ? `${Math.round(rpm).toLocaleString()} RPM measured${speed === null ? '' : ` · ${Math.round(speed * 100)}% PWM`}`
+      : speed !== null ? `${Math.round(speed * 100)}% PWM · RPM unavailable` : 'Unavailable'
+    return { ...fan, speed, rpm, running: rpm !== null ? rpm > 0 : speed !== null && speed > 0,
+      output, detail, period: `${rpm > 0 ? 60 / rpm : 0.5 / Math.max(speed ?? 0, 0.1)}s` }
   })
 }
 

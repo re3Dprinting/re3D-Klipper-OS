@@ -8,7 +8,7 @@ self.onmessage = async ({ data: file }) => {
     if (!program.spatialMoveCount || !(program.duration > 0)) {
       throw new Error('This file contains no supported XYZ moves to simulate.')
     }
-    self.postMessage({ program })
+    self.postMessage({ program }, [program.filamentTravel.buffer])
   } catch (error) {
     self.postMessage({ error: error.message || 'Could not read the G-code file.' })
   }

@@ -28,8 +28,8 @@
         <div class="callout-fans">
           <div v-for="fan in fanStates" :key="fan.id">
             <span class="callout-fan-label">
-              <span class="fan-indicator" :class="{ running: fan.running, unknown: fan.speed === null }"
-                :style="{ '--fan-period': fan.period }" role="img" :aria-label="`${fan.label}: ${fan.output} (reported output)`">
+              <span class="fan-indicator" :class="{ running: fan.running, unknown: fan.speed === null && fan.rpm === null }"
+                :style="{ '--fan-period': fan.period }" role="img" :aria-label="`${fan.label}: ${fan.detail}`">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><g class="fan-rotor">
                   <path v-for="angle in [0,120,240]" :key="angle" :transform="`rotate(${angle} 12 12)`"
                     d="M12 10 C8 7 9 2 13 3 C18 4 17 9 13 11 Z"/>
@@ -38,14 +38,14 @@
               </span>
               {{ fan.label }}
             </span>
-            <b>{{ fan.output }}</b>
+            <b :title="fan.detail">{{ fan.rpm !== null ? Math.round(fan.rpm) + ' RPM' : fan.output }}</b>
           </div>
-          <small>Shared fan outputs · not RPM</small>
+          <small>Shared fan outputs. PWM-only rotation is illustrative.</small>
         </div>
       </div>
     </div>
     <div v-if="!webglUnavailable && (!isCad || cadReady)" class="view-controls">
-      <button v-for="view in printProgram ? ['ISO', 'FRONT', 'TOP', 'PRINT'] : ['ISO', 'FRONT', 'TOP']" :key="view" :class="{active: viewMode === view}" :aria-pressed="viewMode === view" @click="setView(view)">{{ view }}</button>
+      <button v-for="view in cameraViews" :key="view" :class="{active: viewMode === view}" :aria-pressed="viewMode === view" @click="setView(view)">{{ view }}</button>
       <button v-if="!isCad" :class="{active: showPanels}" :aria-pressed="showPanels" @click="showPanels = !showPanels">PANELS</button>
     </div>
     <div v-if="webglUnavailable" class="scene-disabled" role="status">WebGL unavailable. {{ program ? 'Use the time slider to inspect simulation coordinates.' : 'Telemetry is still shown.' }}</div>
@@ -105,8 +105,10 @@ import { createGigabot4, mapGigabot4Position } from '../lib/gigabot4.js'
 import { createCadCableChain } from '../lib/cadCableChain.js'
 import { cadAxes, createCadMotionBuffer, estimatePrinterXY, mapCadPose, mapCalibratedXY, mapLiveCadPose, offsetCadPreviewTarget } from '../lib/cadMotion.js'
 import { cadHotendAnchors, fanReadings, hoveredThermalPart, layoutThermalCallouts, thermalReadings } from '../lib/thermalOverlays.js'
-import { cadFanAnchors, createFanRotations } from '../lib/fanRotations.js'
-import { samplePlayback } from '../lib/gcodePlayback.js'
+import { createCadFans } from '../lib/fanRotations.js'
+import { createExtruderGears } from '../lib/extruderGears.js'
+import { createLiveExtruderDrive, playbackDriveAngles } from '../lib/extruderDrive.js'
+import { samplePartCooling, samplePlayback } from '../lib/gcodePlayback.js'
 import { createRenderResolution } from '../lib/renderResolution.js'
 import { createFrameRateMeter } from '../lib/frameRate.js'
 import { cadPrintPose, createPlateFrame, createPrintToolpath } from '../lib/twinToolpath.js'
@@ -130,6 +132,8 @@ const props = defineProps({
   showTrail: { type: Boolean, default: true },
   heaters: { type: Object, default: () => ({}) },
   fans: { type: Object, default: () => ({}) },
+  driveSample: { type: Object, default: null },
+  driveMmPerRev: { type: Array, default: () => [] },
   motors: { type: Object, default: () => ({}) },
   activeExtruder: { type: String, default: null },
   telemetryAvailable: { type: Boolean, default: false },
@@ -229,7 +233,8 @@ const maxTrailPoints = 95
 const trail = new Float32Array(maxTrailPoints * 3)
 let renderer, scene, camera, controls, machine, observer, trailLine, trailAttribute
 let frame = null
-let fanAnimation, fanLast = 0, reducedMotion, renderResolution
+let fanAnimation, extruderGears, fansTurning = false, gearsTurning = false, reducedMotion, renderResolution
+const driveMotion = createLiveExtruderDrive()
 let cadFrame = null, cadAnimating = false, redrawRequested = false, drawingCad = false
 let cadTarget = null, liveTarget = null
 const cadPlayback = createCadMotionBuffer(zeroCadPose(), performance.now())
@@ -240,8 +245,12 @@ let plateFrame, cadPrintOrigin, cadPrintNozzles, toolpath
 let toolpathProgram, revealedSample
 let simulationAdvancedAt = -Infinity
 let printFocusY = null
+let toolFocus, toolFocusWorld
+const nextToolFocus = new THREE.Vector3()
 const printProgram = computed(() => props.program ?? props.liveProgram)
 const printSample = computed(() => props.program ? samplePlayback(props.program, props.simulationTime) : props.liveSample)
+const cameraViews = computed(() => ['ISO', 'FRONT', 'TOP', ...(printProgram.value ? ['PRINT'] : []),
+  ...(hasCadMotion.value ? ['TOOLHEAD'] : [])])
 
 function createScene() {
   try {
@@ -402,7 +411,21 @@ async function loadCad(grid) {
     motorIndicators = createMotorIndicators(props.cadUrl ? cadMotorAnchors(model) : [])
     scene.add(motorIndicators.group)
     syncMotorIndicators()
-    initializeFanAnimation()
+    fanAnimation = createCadFans(cadMotion?.carriage)
+    extruderGears = createExtruderGears(cadMotion?.carriage)
+    if (carriage) {
+      const focusBounds = new THREE.Box3()
+      for (const { mount } of fanAnimation.rotors) focusBounds.expandByPoint(mount.getWorldPosition(nextToolFocus))
+      for (const { object, local } of thermalAnchors) focusBounds.expandByPoint(object.localToWorld(nextToolFocus.copy(local)))
+      for (const name of ['T0 drive gear', 'T1 drive gear']) {
+        const gear = carriage.getObjectByName(name)
+        if (gear) focusBounds.expandByPoint(gear.getWorldPosition(nextToolFocus))
+      }
+      if (focusBounds.isEmpty()) focusBounds.setFromObject(carriage)
+      toolFocus = focusBounds.getBoundingSphere(new THREE.Sphere())
+      carriage.worldToLocal(toolFocus.center)
+    }
+    syncFanAnimation()
     hasCadMotion.value = Boolean(cadMotion)
     cadReady.value = true
     setView(viewMode.value)
@@ -529,23 +552,43 @@ function syncCadPreview() {
   redrawCad()
 }
 
-function initializeFanAnimation() {
-  const anchors = props.cadUrl && cadMotion?.carriage ? cadFanAnchors(cadMotion.carriage) : []
-  fanAnimation = createFanRotations(anchors)
-  scene.add(fanAnimation.group)
-  syncFanAnimation()
+function applyDrive(now) {
+  const { angles, moving } = driveMotion.sample(now)
+  extruderGears?.setAngles(...angles)
+  gearsTurning = moving
 }
 
 function syncFanAnimation() {
   if (!fanAnimation) return
-  const active = !disposed && props.enabled && !document.hidden && !reducedMotion.matches &&
-    fanAnimation.group.children.length > 0 && fanStates.value.some(({ running }) => running)
-  fanAnimation.group.visible = active
-  if (!active) fanLast = 0
+  const now = performance.now()
+  const active = !disposed && props.enabled && !document.hidden && !reducedMotion.matches && !props.program
+  fansTurning = active && fanAnimation.rotors.length > 0 && fanStates.value.some(({ running }) => running)
+  if (!fansTurning) fanAnimation.stop()
+  const drive = active && props.telemetryAvailable ? props.driveSample : null
+  if (drive) {
+    const tool = { extruder: 0, extruder1: 1 }[drive.tool]
+    const extraAge = Number.isFinite(drive.receivedAt) ? Math.max(0, now - drive.receivedAt) : 0
+    driveMotion.observe({ tool, velocity: drive.velocityMmS, mmPerRev: drive.mmPerRev,
+      positionMm: drive.positionMm, positionTimeMs: drive.positionTimeMs,
+      positionAgeMs: Number.isFinite(drive.positionAgeMs) ? drive.positionAgeMs + extraAge : null,
+      sampleTime: drive.timeMs, sampleAge: drive.ageMs + extraAge }, now)
+  } else driveMotion.stop(now)
+  if (!props.program) applyDrive(now)
+  else {
+    gearsTurning = false
+    applyPlaybackRotations(printSample.value)
+  }
   if (isCad.value) redrawCad()
 }
 
-watch([fanStates, () => props.enabled], syncFanAnimation)
+function applyPlaybackRotations(sample) {
+  if (!props.program || !props.enabled || document.hidden) return
+  const { dutySeconds } = samplePartCooling(props.program, props.simulationTime)
+  fanAnimation?.setPlayback(dutySeconds)
+  extruderGears?.setAngles(...playbackDriveAngles(props.program, sample, props.driveMmPerRev))
+}
+
+watch([fanStates, () => props.driveSample, () => props.driveMmPerRev, () => props.program, () => props.enabled], syncFanAnimation)
 
 function togglePreviewTarget() {
   const canvas = renderer.domElement
@@ -751,6 +794,13 @@ function applyCadPose({ x, y, z }) {
   carriage.position.z = origin.carriage + x / 1000
   gantry.position.x = origin.gantry + y / 1000
   bed.position.y = origin.bed - z / 1000
+  if (viewMode.value === 'TOOLHEAD' && toolFocusWorld) {
+    carriage.localToWorld(nextToolFocus.copy(toolFocus.center))
+    const delta = toolFocusWorld.sub(nextToolFocus)
+    camera.position.sub(delta)
+    controls.target.sub(delta)
+    toolFocusWorld.copy(nextToolFocus)
+  }
   if (viewMode.value === 'PRINT' && printFocusY !== null && plateFrame) {
     plateFrame.updateWorldMatrix(true, false)
     const y = plateFrame.matrixWorld.elements[13]
@@ -800,17 +850,14 @@ function drawCad(now) {
   cadFrame = null
   if (disposed || !cadReady.value || !props.enabled || document.hidden) return
   const moving = cadAnimating
-  const fans = fanAnimation?.group.visible
-  if (moving || redrawRequested || (fans && now - fanLast >= 1000 / 30)) {
+  if (moving || redrawRequested || fansTurning || gearsTurning) {
     drawingCad = true
     redrawRequested = false
     if (moving) stepCadMotion(now)
-    if (fans) {
-      fanLast = now
-      fanAnimation.update(fanStates.value, now / 1000)
-    }
+    if (fansTurning) fanAnimation.update(fanStates.value, now / 1000)
+    if (gearsTurning) applyDrive(now)
     if (motorIndicators?.group.visible) motorIndicators.update(motorStates.value)
-    const ratio = renderResolution.observe(now, moving || Boolean(props.program && now - simulationAdvancedAt < 100))
+    const ratio = renderResolution.observe(now, moving || fansTurning || gearsTurning || Boolean(props.program && now - simulationAdvancedAt < 100))
     if (ratio !== null) renderer.setPixelRatio(ratio)
     toolpath?.updateView(camera, renderer.domElement.height)
     renderer.render(scene, camera)
@@ -818,7 +865,7 @@ function drawCad(now) {
     updateThermalOverlays(now)
     drawingCad = false
   }
-  if (cadAnimating || fans) scheduleCadFrame()
+  if (cadAnimating || fansTurning || gearsTurning) scheduleCadFrame()
 }
 
 function syncMotorIndicators() {
@@ -904,6 +951,7 @@ function syncPrintSample() {
   if (!props.program || !toolpath || !props.enabled || document.hidden) return
   const sample = printSample.value
   revealPrintSample(sample)
+  applyPlaybackRotations(sample)
   if (sample) applyCadPose(cadPrintPose(sample.position, sample.tool, cadPrintOrigin, cadPrintNozzles))
   simulationAdvancedAt = performance.now()
 }
@@ -918,13 +966,27 @@ watch(printSample, syncPrintSample)
 
 function setView(mode) {
   if (mode === 'PRINT' && (!toolpath || toolpath.bounds.isEmpty())) mode = 'ISO'
+  if (mode === 'TOOLHEAD' && !toolFocus) mode = 'ISO'
   viewMode.value = mode
   if (!camera) return
   const directions = { ISO: [0.52, 0.25, 1], FRONT: [0, 0, 1], TOP: [0, 1, 0.001] }
-  controls.minDistance = mode === 'PRINT' ? 5 : 400
-  camera.near = isCad.value && mode !== 'PRINT' ? 25 : 1
+  const closeup = mode === 'PRINT' || mode === 'TOOLHEAD'
+  controls.minDistance = closeup ? 5 : 400
+  camera.near = isCad.value && !closeup ? 25 : 1
   camera.updateProjectionMatrix()
   printFocusY = null
+  toolFocusWorld = null
+  if (mode === 'TOOLHEAD') {
+    toolFocusWorld = cadMotion.carriage.localToWorld(toolFocus.center.clone())
+    const angle = THREE.MathUtils.degToRad(camera.fov / 2)
+    const halfFov = Math.min(angle, Math.atan(Math.tan(angle) * camera.aspect))
+    controls.target.copy(toolFocusWorld)
+    camera.position.copy(toolFocusWorld).addScaledVector(new THREE.Vector3(0.32, 0.2, 1).normalize(),
+      (toolFocus.radius + 20) / Math.sin(halfFov))
+    controls.update()
+    redrawCad()
+    return
+  }
   if (mode === 'PRINT') {
     plateFrame.updateWorldMatrix(true, false)
     const sphere = toolpath.bounds.clone().applyMatrix4(plateFrame.matrixWorld).getBoundingSphere(new THREE.Sphere())
@@ -1022,7 +1084,6 @@ function render(timestamp) {
   for (const axis of ['x', 'z', 'bedY']) display[axis] += (target[axis] - display[axis]) * blend
   updateMotion()
   controls.update()
-  if (fanAnimation?.group.visible) fanAnimation.update(fanStates.value, timestamp / 1000)
   renderer.render(scene, camera)
   frameMeter.drawn(performance.now())
   updateThermalOverlays(timestamp)
@@ -1085,6 +1146,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', syncMotorIndicators)
   observer?.disconnect()
   controls?.dispose()
+  extruderGears?.dispose()
   toolpath?.dispose()
   disposeScene(scene)
   renderer?.dispose()

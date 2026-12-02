@@ -39,6 +39,7 @@
             :heaters="program ? emptyReadings : state.heaters" :active-extruder="program ? null : state.motion.active_extruder"
             :fans="program ? emptyReadings : state.fans"
             :motors="program ? emptyReadings : state.motion.motors"
+            :drive-sample="driveSample" :drive-mm-per-rev="playbackProfile?.drivePitches ?? liveDrivePitches"
             :telemetry-available="!program && streaming"
             :cad-file="localCad" :cad-url="sceneCadUrl" :cad-telemetry-status="program ? 'simulated' : cadTelemetryStatus"
             :cad-axis-minimum="program ? playbackProfile.minimum : state.motion.axis_minimum"
@@ -92,7 +93,12 @@
                 <div><span>Toolhead speed</span><b>{{ reading(state.motion.speed_mm_s, 0, ' mm/s') }}</b></div>
                 <div><span>Homed axes</span><b>{{ typeof state.motion.homed_axes === 'string' ? state.motion.homed_axes.toUpperCase() || 'None' : '—' }}</b></div>
                 <div><span>Extruding</span><b>{{ state.motion.extruding === true ? 'YES' : state.motion.extruding === false ? 'NO' : '—' }}</b></div>
-                <div v-for="fan in fanStates" :key="fan.id"><span>{{ fan.label }}</span><b>{{ fan.output }}</b></div>
+                <div v-for="fan in fanStates" :key="fan.id"><span>{{ fan.label }}</span><b>{{ fan.detail }}</b></div>
+                <div><span>{{ driveSample ? (driveSample.tool === 'extruder' ? 'T0' : 'T1') + ' drive gear' : 'Drive gear' }}</span>
+                  <b class="drive-reading">{{ driveSample && Number.isFinite(driveSample.shaftRpm) ? reading(driveSample.shaftRpm, 1, ' RPM') : 'Unavailable' }}
+                    <small v-if="driveSample?.basis">{{ driveBasis[driveSample.basis] }}</small>
+                  </b>
+                </div>
               </div>
             </div>
           </section>
@@ -114,7 +120,8 @@
 <script setup>
 import {computed,ref,shallowRef,watch,onMounted,onBeforeUnmount} from 'vue'
 import TwinScene from './components/TwinScene.vue'
-import {MockTelemetry,GatewayTelemetry,emptyTelemetry,formatDuration,requestPrinterAction,localViewerGateway} from './lib/telemetry.js'
+import {MockTelemetry,GatewayTelemetry,emptyTelemetry,formatDuration,requestPrinterAction,localViewerGateway,drivePitches,createLiveDriveReader} from './lib/telemetry.js'
+import { DRIVE_SAMPLE_HOLD_MS } from './lib/extruderDrive.js'
 import {fanReadings} from './lib/thermalOverlays.js'
 import {samplePlayback} from './lib/gcodePlayback.js'
 import {createLivePrintTracker,measuredPrintPosition} from './lib/livePrintJob.js'
@@ -136,6 +143,15 @@ const jogInFlight = ref(false)
 const program = shallowRef(null)
 const playbackProfile = shallowRef(null)
 const playbackReady = ref(false)
+const driveSample = shallowRef(null)
+const readLiveDrive = createLiveDriveReader()
+const driveBasis = { klipper: 'From Klipper gearing', provided: 'From supplied gear ratio', cad: 'CAD estimate' }
+const liveDrivePitches = computed(previous => {
+  const pitches = drivePitches(state.value)
+  return previous && pitches.every((pitch, i) => pitch === previous[i]) ? previous : pitches
+})
+let receivedAt = 0
+let driveExpiry
 const sceneCadUrl = computed(() => localCad.value ? '' : cadUrl)
 const sceneMachine = computed(() => playbackProfile.value?.machine ?? state.value.machine)
 const emptyReadings = Object.freeze({})
@@ -209,7 +225,8 @@ async function openGcode(event) {
   fileError.value = ''
   loadingFile.value = file.name
   const { machine, motion } = state.value
-  const profile = playbackProfile.value ?? { machine, minimum: motion.axis_minimum, maximum: motion.axis_maximum }
+  const profile = playbackProfile.value ?? { machine, minimum: motion.axis_minimum, maximum: motion.axis_maximum,
+    drivePitches: liveDrivePitches.value }
   const request = new AbortController()
   localRead = request
   try {
@@ -280,6 +297,21 @@ function clock(seconds) {
 }
 const status=ref('connecting'),showSettings=ref(false),renderEnabled=ref(true),trailEnabled=ref(true)
 const streaming = computed(() => ['demo', 'live'].includes(status.value))
+watch([state, status, program], () => {
+  const now = performance.now()
+  const packet = status.value === 'live' && !program.value ? state.value : null
+  const next = readLiveDrive(packet, receivedAt, now)
+  const prev = driveSample.value
+  if (prev && next && prev.timeMs === next.timeMs && prev.tool === next.tool && prev.velocityMmS === next.velocityMmS
+      && prev.positionTimeMs === next.positionTimeMs && prev.positionMm === next.positionMm
+      && prev.mmPerRev === next.mmPerRev && prev.basis === next.basis
+      && prev.motorRpm === next.motorRpm) return
+  clearTimeout(driveExpiry)
+  driveSample.value = next
+  if (next) {
+    driveExpiry = setTimeout(() => { driveSample.value = null }, DRIVE_SAMPLE_HOLD_MS - next.ageMs - (now - receivedAt))
+  }
+})
 const liveView = shallowRef({ status: 'idle', program: null, sample: null, error: '' })
 const liveTracker = createLivePrintTracker({ parseFile: parsePrintFile, onChange: value => { liveView.value = value } })
 const realPrintActive = computed(() => state.value.source === 'moonraker' && ['printing', 'paused'].includes(state.value.job.state))
@@ -346,7 +378,7 @@ const thermals = computed(() => [
 let disconnect=null
 onMounted(() => {
   const source = gateway ? new GatewayTelemetry(gateway) : new MockTelemetry()
-  disconnect = source.connect((packet) => { state.value = packet }, (s) => status.value = s)
+  disconnect = source.connect((packet) => { receivedAt = performance.now(); state.value = packet }, (s) => status.value = s)
   document.addEventListener('visibilitychange', pauseInBackground)
 })
 onBeforeUnmount(() => {
@@ -354,10 +386,13 @@ onBeforeUnmount(() => {
   pause()
   cancelRead()
   liveTracker.clear()
+  clearTimeout(driveExpiry)
   disconnect?.()
 })
 </script>
 <style scoped>
 .text-placeholder { display: grid; place-items: center; padding: 1rem; color: var(--muted); text-align: center; }
 .live-path-status { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: 0 1rem 1rem; color: var(--muted); font-size: .85rem; }
+.drive-reading { text-align: right; font-variant-numeric: tabular-nums; }
+.drive-reading small { display: block; font-weight: 400; color: var(--muted); }
 </style>
