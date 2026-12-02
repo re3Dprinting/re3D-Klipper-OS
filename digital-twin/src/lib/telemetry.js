@@ -56,6 +56,14 @@ export class MockTelemetry {
  * Pass a same-origin, authenticated, access-controlled gateway URL; don't expose API keys in frontend.
  * Reconnect uses an exponential backoff and the API never queues unlimited messages.
  */
+export function localViewerGateway(location) {
+  if (location?.protocol !== 'http:' || location.port !== '4173'
+      || !['127.0.0.1', 'localhost'].includes(location.hostname)) return null
+  const port = new URLSearchParams(location.search).get('gateway_port')
+  if (!port || !/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) return null
+  return `ws://127.0.0.1:${port}/telemetry`
+}
+
 export class GatewayTelemetry {
   constructor(url){this.url=url}
   connect(onState,onStatus){

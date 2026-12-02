@@ -9,7 +9,7 @@
     <div v-if="!isCad" class="scene-label top-right">{{ volume.x }} × {{ volume.y }} × {{ volume.z }} mm</div>
     <div v-if="!isCad" class="scene-label bottom-left"><span class="label-heading">X</span> {{ position.x.toFixed(1) }} <span class="label-heading">Y</span> {{ position.y.toFixed(1) }} <span class="label-heading">Z</span> {{ position.z.toFixed(1) }} <span class="muted">mm</span></div>
     <div class="scene-label bottom-right">DRAG TO ORBIT · SCROLL TO ZOOM</div>
-    <div v-if="!program && hasCadMotion && cadUrl && followTelemetry && !telemetryPose" class="scene-label cad-follow-status" role="status">{{ cadFollowMessage }}</div>
+    <div v-if="!program && hasCadMotion && (isLiveJob || (cadUrl && followTelemetry)) && !telemetryPose" class="scene-label cad-follow-status" role="status">{{ cadFollowMessage }}</div>
     <div v-if="!program && enabled && !webglUnavailable" class="thermal-overlays">
       <svg class="thermal-leaders" width="100%" height="100%" aria-hidden="true">
         <g v-for="card in thermalCards" :key="card.id" :class="{ 'tool-active': card.active }">
@@ -43,20 +43,20 @@
       </div>
     </div>
     <div v-if="!webglUnavailable && (!isCad || cadReady)" class="view-controls">
-      <button v-for="view in program ? ['ISO', 'FRONT', 'TOP', 'PRINT'] : ['ISO', 'FRONT', 'TOP']" :key="view" :class="{active: viewMode === view}" :aria-pressed="viewMode === view" @click="setView(view)">{{ view }}</button>
+      <button v-for="view in printProgram ? ['ISO', 'FRONT', 'TOP', 'PRINT'] : ['ISO', 'FRONT', 'TOP']" :key="view" :class="{active: viewMode === view}" :aria-pressed="viewMode === view" @click="setView(view)">{{ view }}</button>
       <button v-if="!isCad" :class="{active: showPanels}" :aria-pressed="showPanels" @click="showPanels = !showPanels">PANELS</button>
     </div>
     <div v-if="webglUnavailable" class="scene-disabled" role="status">WebGL unavailable. {{ program ? 'Use the time slider to inspect simulation coordinates.' : 'Telemetry is still shown.' }}</div>
     <div v-else-if="isCad && !cadReady" class="scene-disabled" role="status">{{ cadError || 'Loading CAD...' }}</div>
     <div v-else-if="!enabled" class="scene-disabled">3D visualization paused to conserve resources</div>
   </div>
-    <p v-if="program && cadReady && playbackModelError" class="cad-motion" role="status">{{ playbackModelError }}</p>
-    <div v-if="!program && hasCadMotion && cadUrl" class="cad-motion" role="group" aria-label="CAD motion source">
+    <p v-if="printProgram && cadReady && playbackModelError" class="cad-motion" role="status">{{ playbackModelError }}</p>
+    <div v-if="!program && !isLiveJob && hasCadMotion && cadUrl" class="cad-motion" role="group" aria-label="CAD motion source">
       <label class="cad-follow"><input v-model="followTelemetry" type="checkbox" :disabled="Boolean(previewReturnPose)"> Follow telemetry</label>
       <p v-if="(followTelemetry || previewReturnPose) && cadMotionError" role="status">{{ cadMotionError }}</p>
     </div>
-    <div v-if="!program && hasCadMotion && cadUrl" class="cad-motion" role="group" aria-label="XY drag preview">
-      <button class="outline-btn" type="button" :disabled="!enabled || (jogPending && !previewTarget)" :aria-pressed="Boolean(previewTarget)"
+    <div v-if="!program && hasCadMotion && cadUrl" class="cad-motion" role="group" :aria-label="isLiveJob ? 'Printer motion' : 'XY drag preview'">
+      <button v-if="!isLiveJob" class="outline-btn" type="button" :disabled="!enabled || (jogPending && !previewTarget)" :aria-pressed="Boolean(previewTarget)"
         @click="togglePreviewTarget">{{ jogPoints ? (previewTarget ? 'Disable drag-to-move' : 'Enable drag-to-move') : (previewTarget ? 'Clear XY target' : 'Preview XY target') }}</button>
       <button v-if="emergencyStop || jogPending" class="outline-btn emergency-stop" type="button" @click="stopPrinter">Emergency stop printer</button>
       <p v-if="stopStatus" role="alert">{{ stopStatus }}</p>
@@ -65,10 +65,10 @@
       <summary>Motion details &amp; warnings</summary>
       <p>Motor housing symbols: green home = homed and enabled; yellow power = enabled, not homed; grey crossed power = disabled; ? = unavailable or mixed driver states. Paired Y/Z motors show the shared axis state, not an independently verified left/right driver assignment.</p>
       <p>Reported motor axes: {{ motorStates.map(motor => `${motor.axis.toUpperCase()}: ${motor.label}`).join('; ') }}</p>
-      <p v-if="jogCommissioning">Two-point commissioning: mapping has not been independently verified. No per-move distance cap; XY travel limits still apply. Speed {{ jogSpeed }} mm/s. Stay at the printer with the physical stop accessible.</p>
+      <p v-if="jogCommissioning && !isLiveJob">Two-point commissioning: mapping has not been independently verified. No per-move distance cap; XY travel limits still apply. Speed {{ jogSpeed }} mm/s. Stay at the printer with the physical stop accessible.</p>
       <p v-if="previewReturnPose && followTelemetry">Live model tracking paused during XY preview. Telemetry readings remain live.</p>
-      <p v-else-if="followTelemetry && telemetryPose">{{ cadFollowMessage }}</p>
-      <p v-if="followTelemetry && telemetryPose">Normal model playback buffers about 0.4 s to smooth telemetry timing. Numeric readings remain current. Physical drag-to-move and reduced-motion mode bypass the buffer.</p>
+      <p v-else-if="isLiveJob || (followTelemetry && telemetryPose)">{{ cadFollowMessage }}</p>
+      <p v-if="!isLiveJob && followTelemetry && telemetryPose">Normal model playback buffers about 0.4 s to smooth telemetry timing. Numeric readings remain current. Physical drag-to-move and reduced-motion mode bypass the buffer.</p>
       <p v-if="previewTarget && jogPending" role="status">XY move in progress. Dragging is locked until completion. Disabling drag-to-move does not stop the current move; use emergency stop if needed.</p>
       <p v-else-if="previewTarget && jogPoints" role="status">Physical drag-to-move armed at {{ jogSpeed }} mm/s: releasing the dragged target requests an XY move immediately. It stays armed after successful moves until you disable it. Verify clearance before dragging. Arrow keys then Enter also request movement.</p>
       <p v-else-if="previewTarget">Drag and release to move the model only. With the canvas focused, use the arrow keys and press Enter to apply.</p>
@@ -82,7 +82,7 @@
       </template>
       </details>
     </div>
-    <div v-if="!program && hasCadMotion && !followTelemetry && !previewReturnPose" class="cad-motion" role="group" aria-label="Manual CAD motion">
+    <div v-if="!program && !isLiveJob && hasCadMotion && !followTelemetry && !previewReturnPose" class="cad-motion" role="group" aria-label="Manual CAD motion">
       <details class="motion-details"><summary>Manual preview details</summary><p>Manual offsets from CAD pose · preview only. {{ hasCadChains ? 'Chains follow motion; belts stay static.' : 'Belts and chains stay static.' }}</p></details>
       <label v-for="axis in manualCadAxes" :key="axis.key">
         <span>{{ axis.label }}: {{ Number(cadPose[axis.key].toFixed(1)) }} mm</span>
@@ -113,6 +113,10 @@ const props = defineProps({
   position: { type: Object, default: null },
   program: { type: Object, default: null },
   simulationTime: { type: Number, default: 0 },
+  liveJob: { type: Boolean, default: false },
+  liveProgram: { type: Object, default: null },
+  liveSample: { type: Object, default: null },
+  livePosition: { type: Object, default: null },
   motionSampleTime: { type: Number, default: null },
   motionSampleAge: { type: Number, default: null },
   volume: { type: Object, required: true },
@@ -136,6 +140,7 @@ const props = defineProps({
   emergencyStop: { type: Function, default: null },
 })
 const isCad = computed(() => Boolean(props.cadFile || props.cadUrl))
+const isLiveJob = computed(() => !props.program && Boolean(props.liveJob || props.liveProgram))
 const root = ref(null)
 const viewMode = ref('ISO')
 const showPanels = ref(true)
@@ -173,6 +178,13 @@ const followTelemetry = ref(Boolean(props.cadUrl))
 const estimatedPrinterXY = computed(() => previewTarget.value && props.cadTelemetryStatus === 'approximate-live'
   ? estimatePrinterXY(previewTarget.value, props.cadAxisMinimum, props.cadAxisMaximum) : null)
 const telemetryPose = computed(() => {
+  if (isLiveJob.value) {
+    const position = props.livePosition
+    const tool = { extruder: 0, extruder1: 1 }[props.activeExtruder]
+    if (!props.telemetryAvailable || !cadReady.value || !cadPrintNozzles || !Number.isInteger(tool) ||
+        !position || ![position.x, position.y, position.z].every(Number.isFinite)) return null
+    return cadPrintPose(position, tool, cadPrintOrigin, cadPrintNozzles)
+  }
   if (props.cadTelemetryStatus === 'simulated') return mapCadPose(props.position, props.volume)
   if (props.cadTelemetryStatus === 'approximate-live') return liveCadPose(props.position)
   return null
@@ -184,6 +196,9 @@ function liveCadPose(position) {
   return xy ? { ...pose, ...xy } : pose
 }
 const cadFollowMessage = computed(() => {
+  if (isLiveJob.value) return telemetryPose.value
+    ? 'The active nozzle follows the reported printer position.'
+    : 'Waiting for current, homed toolhead and active extruder readings. Holding pose.'
   if (props.cadTelemetryStatus === 'uncalibrated') return 'Live CAD motion needs calibration. Holding pose.'
   const live = props.cadTelemetryStatus === 'approximate-live'
   if (!live && props.cadTelemetryStatus !== 'simulated') return 'Waiting for homed, current telemetry. Holding pose.'
@@ -216,7 +231,8 @@ let trailCount = 0
 let target, display
 let plateFrame, cadPrintOrigin, cadPrintNozzles, toolpath
 let printFocusY = null
-const printSample = computed(() => props.program ? samplePlayback(props.program, props.simulationTime) : null)
+const printProgram = computed(() => props.program ?? props.liveProgram)
+const printSample = computed(() => props.program ? samplePlayback(props.program, props.simulationTime) : props.liveSample)
 
 function createScene() {
   try {
@@ -414,7 +430,7 @@ function stopCadFrames() {
 
 function syncCadMotion() {
   const pose = telemetryPose.value
-  if (props.program || !cadReady.value || !followTelemetry.value || previewReturnPose.value || !props.enabled || document.hidden) {
+  if (props.program || !cadReady.value || (!isLiveJob.value && !followTelemetry.value) || previewReturnPose.value || !props.enabled || document.hidden) {
     stopCadFrames()
     cadTarget = null
     return
@@ -429,13 +445,14 @@ function syncCadMotion() {
     }
     return
   }
-  const immediate = !cadTarget || reducedMotion.matches || jogPending.value ||
+  const immediate = isLiveJob.value || !cadTarget || reducedMotion.matches || jogPending.value ||
     (props.jogPoints && previewTarget.value)
   cadTarget = pose
   if (immediate) {
     stopCadFrames()
     cadPlayback.reset(pose, now, timing)
-    cadPose.value = { ...pose }
+    const current = cadPose.value
+    if (current.x !== pose.x || current.y !== pose.y || current.z !== pose.z) cadPose.value = { ...pose }
     return
   }
   cadPlayback.push(pose, now, timing)
@@ -548,7 +565,7 @@ function intersectTargetPlane(event) {
 
 function startTargetDrag(event) {
   clearThermalHover()
-  if (props.program || !previewTarget.value || !props.enabled || jogPending.value || targetDrag ||
+  if (props.program || isLiveJob.value || !previewTarget.value || !props.enabled || jogPending.value || targetDrag ||
       event.target !== renderer.domElement || event.button !== 0 || !event.isPrimary) return
   const start = intersectTargetPlane(event)
   if (!start || start.distanceTo(targetMarker.position) > targetRadius) return
@@ -662,7 +679,7 @@ async function stopPrinter() {
 }
 
 function applyTargetPreview() {
-  if (props.program) return
+  if (props.program || isLiveJob.value) return
   previewReturnPose.value ??= { ...cadPose.value }
   cadPose.value = { ...cadPose.value, ...previewTarget.value }
   if (props.jogPoints) submitTargetJog()
@@ -676,7 +693,7 @@ function cancelTargetDrag(event) {
 }
 
 function onTargetKey(event) {
-  if (props.program || !previewTarget.value || !props.enabled || jogPending.value || targetDrag || event.target !== renderer.domElement) return
+  if (props.program || isLiveJob.value || !previewTarget.value || !props.enabled || jogPending.value || targetDrag || event.target !== renderer.domElement) return
   if (event.key === 'Enter') {
     event.preventDefault()
     applyTargetPreview()
@@ -697,6 +714,13 @@ function applyCadPose({ x, y, z }) {
   carriage.position.z = origin.carriage + x / 1000
   gantry.position.x = origin.gantry + y / 1000
   bed.position.y = origin.bed - z / 1000
+  if (viewMode.value === 'PRINT' && printFocusY !== null && plateFrame) {
+    plateFrame.updateWorldMatrix(true, false)
+    const y = plateFrame.matrixWorld.elements[13]
+    camera.position.y += y - printFocusY
+    controls.target.y += y - printFocusY
+    printFocusY = y
+  }
   if (moveChains) {
     try {
       moveChains[0](new THREE.Vector3(0, 0, x / 1000))
@@ -757,53 +781,50 @@ function loadPrintProgram() {
   if (!renderer || disposed) return
   toolpath?.dispose()
   toolpath = null
-  if (!props.program) {
-    clearTrail()
-    if (viewMode.value === 'PRINT') setView('ISO')
+  const activeProgram = printProgram.value
+  clearTrail()
+  if ((props.program || isLiveJob.value) && previewTarget.value) togglePreviewTarget()
+  if (props.program) {
+    emit('playback-ready', Boolean(plateFrame))
+    stopCadFrames()
+    cadTarget = null
+    clearThermalHover()
+  } else {
     if (cadMotion) {
       applyCadPose(cadPose.value)
       syncCadPreview()
     } else if (machine && props.position) {
       target = mapGigabot4Position(props.position, props.volume, machine.nozzleHeight)
     }
+  }
+  if (!activeProgram || !plateFrame) {
+    if (viewMode.value === 'PRINT') setView('ISO')
     return
   }
-  emit('playback-ready', Boolean(plateFrame))
-  if (!plateFrame) return
-  if (previewTarget.value) togglePreviewTarget()
-  stopCadFrames()
-  cadTarget = null
-  clearThermalHover()
-  clearTrail()
   if (!props.enabled || document.hidden) return
-  toolpath = createPrintToolpath(props.program)
+  toolpath = createPrintToolpath(activeProgram)
   plateFrame.add(toolpath.group)
   syncPrintSample()
   if (viewMode.value === 'PRINT') setView('PRINT')
 }
 
 function syncPrintSample() {
-  if (!props.enabled || document.hidden) return
+  if (!props.enabled || document.hidden || !toolpath) return
   const sample = printSample.value
-  if (!sample || !toolpath) return
-  toolpath.reveal(sample)
-  applyCadPose(cadPrintPose(sample.position, sample.tool, cadPrintOrigin, cadPrintNozzles))
-  if (viewMode.value === 'PRINT' && printFocusY !== null) {
-    plateFrame.updateWorldMatrix(true, false)
-    const y = plateFrame.matrixWorld.elements[13]
-    camera.position.y += y - printFocusY
-    controls.target.y += y - printFocusY
-    printFocusY = y
+  toolpath.group.visible = Boolean(sample)
+  if (sample) {
+    toolpath.reveal(sample)
+    if (props.program) applyCadPose(cadPrintPose(sample.position, sample.tool, cadPrintOrigin, cadPrintNozzles))
   }
   if (isCad.value) redrawCad()
 }
 function resumePrint() {
-  if (!props.program || !props.enabled || document.hidden) return
+  if (!printProgram.value || !props.enabled || document.hidden) return
   if (toolpath) syncPrintSample()
   else loadPrintProgram()
 }
-watch(() => props.program, loadPrintProgram)
-watch(() => props.simulationTime, syncPrintSample)
+watch([printProgram, isLiveJob], loadPrintProgram)
+watch(printSample, syncPrintSample)
 
 function setView(mode) {
   if (mode === 'PRINT' && (!toolpath || toolpath.bounds.isEmpty())) mode = 'ISO'

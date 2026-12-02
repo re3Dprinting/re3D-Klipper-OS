@@ -58,6 +58,8 @@ export function parseGcode(text, options = {}) {
   const moves = []
   let bounds = null
   let lineNumber = 0
+  let sourceEndByte = 0
+  const utf8 = new TextEncoder()
 
   function selectTool(nextTool) {
     if (nextTool === tool || nextTool >= 255) return
@@ -73,7 +75,7 @@ export function parseGcode(text, options = {}) {
     }
     const start = position
     const endTime = duration + seconds
-    moves.push({ start, end, startTime: duration, endTime, extruding, tool, width: beadWidth, height, lineNumber })
+    moves.push({ start, end, startTime: duration, endTime, extruding, tool, width: beadWidth, height, lineNumber, sourceEndByte })
     if (start.x !== end.x || start.y !== end.y || start.z !== end.z) {
       spatialMoveCount++
       if (extruding) extrusionMoveCount++
@@ -118,7 +120,12 @@ export function parseGcode(text, options = {}) {
   let cursor = 0
   while (cursor < text.length) {
     const newline = text.indexOf('\n', cursor)
-    const line = text.slice(cursor, newline === -1 ? text.length : newline).trim()
+    const rawLine = text.slice(cursor, newline === -1 ? text.length : newline)
+    // Klipper's virtual SD cursor counts raw UTF-8 bytes, including CR/LF.
+    // Ordinary ASCII G-code can use the string length without allocating bytes.
+    sourceEndByte += /[^\x00-\x7f]/.test(rawLine) ? utf8.encode(rawLine).length : rawLine.length
+    if (newline !== -1) sourceEndByte++
+    const line = rawLine.trim()
     cursor = newline === -1 ? text.length : newline + 1
     lineNumber++
     if (line.startsWith(';')) {
@@ -213,7 +220,7 @@ export function parseGcode(text, options = {}) {
       segment(point, deltaE / arc.count, length / arc.count)
     }
   }
-  return { moves, duration, bounds, spatialMoveCount, extrusionMoveCount }
+  return { moves, duration, bounds, spatialMoveCount, extrusionMoveCount, sourceByteLength: sourceEndByte }
 }
 
 export function samplePlayback(program, seconds) {

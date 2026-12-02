@@ -33,6 +33,24 @@ npm test
 
 The `dist/` folder contains static web assets. Browser performs all WebGL rendering; serving files still costs Pi disk/network/CPU, but not Pi GPU rendering.
 
+## Watch a real print
+
+Run the viewer on a computer that can reach the printer's Moonraker WebSocket. From `digital-twin`, build the frontend once and install the Python gateway requirements. Use Python 3.11 or later. Substitute your printer hostname or IP for `PRINTER_HOST`.
+
+```powershell
+npm ci
+npm run build
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r .\gateway\requirements.txt
+.\.venv\Scripts\python.exe -m gateway.watch --moonraker ws://PRINTER_HOST:7125/websocket --port 8766
+```
+
+This opens a read-only viewer on the local computer at `http://127.0.0.1:4173/?gateway_port=8766`. Build without `VITE_TELEMETRY_WS_URL` to use the launcher's port. If the updated `gateway.telemetry` process is already running on that port, use `python -m gateway.watch --existing-gateway --port 8766` with the same environment. Closing the launcher stops the local viewer. A packaged standalone viewer can also be served with `--viewer path/to/DigitalTwin.html`.
+
+The dashboard opens the running print automatically, including when you join midway. It downloads the active file from Moonraker and uses Klipper's file byte position, homing state, active extruder and recent nozzle coordinates to show progress on the original GB4 bed. The path is an estimate of commanded extrusion. Queued motion, firmware macros, and physical extrusion can differ from the file. A pause holds the deposited path. Reconnecting rechecks the current job. Loading a local G-code file switches to offline simulation; **Return to telemetry** resumes the live view.
+
+For a gateway that requires a Moonraker API key, set `RE3D_MOONRAKER_API_KEY` in the local gateway environment. Each client fetches only the active print. The viewer and gateway listen on loopback.
+
 ## Telemetry gateway demo
 
 From the app directory, set up Python 3.11+ and start the gateway with a local Moonraker simulator. No printer is needed:

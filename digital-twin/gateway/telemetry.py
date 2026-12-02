@@ -8,10 +8,12 @@ import math
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 from websockets.exceptions import WebSocketException
+from .active_gcode import send_active_gcode, valid_filename
 from .jog import JogCalibration, emergency_stop, execute_xy_jog
 
 
@@ -22,10 +24,11 @@ FAN_OBJECTS = {
 }
 OBJECTS = {
     "toolhead": ["position", "homed_axes", "extruder", "axis_minimum", "axis_maximum"],
+    "gcode_move": ["homing_origin"],
     "motion_report": ["live_position", "live_velocity", "live_extruder_velocity"],
     "stepper_enable": ["steppers"],
     "print_stats": ["state", "filename", "print_duration", "info"],
-    "virtual_sdcard": ["progress"],
+    "virtual_sdcard": ["progress", "file_position", "file_size"],
     "extruder": ["temperature", "target"],
     "extruder1": ["temperature", "target"],
     "heater_bed": ["temperature", "target"],
@@ -66,6 +69,10 @@ def coordinates(value):
     return xyz if None not in xyz.values() else None
 
 
+def byte_offset(value):
+    return value if type(value) is int and 0 <= value < 2**53 else None
+
+
 def merge_status(cache, delta):
     for name, fields in OBJECTS.items():
         if isinstance(delta.get(name), dict):
@@ -93,7 +100,13 @@ def normalize(machine, source, status, upstream, klipper, heaters):
         position = None
         position_source = "motion_report_unavailable"
     extrusion = number(motion.get("live_extruder_velocity"))
-    progress = number(status.get("virtual_sdcard", {}).get("progress"))
+    sd = status.get("virtual_sdcard", {})
+    progress = number(sd.get("progress"))
+    # SET_GCODE_OFFSET (often used for dual tools) shifts machine coordinates
+    # relative to the planned file. G92 is tracked by the file parser itself.
+    origin = coordinates(status.get("gcode_move", {}).get("homing_origin"))
+    print_position = ({axis: position[axis] - origin[axis] for axis in "xyz"}
+                      if position is not None and origin is not None else position)
     job_state = text(job.get("state"), 32)
     if klipper in ("shutdown", "error"):
         job_state = klipper
@@ -121,6 +134,7 @@ def normalize(machine, source, status, upstream, klipper, heaters):
         "connection": {"moonraker": upstream, "klipper": klipper},
         "motion": {
             "position": position, "position_source": position_source,
+            "print_position": print_position,
             "homed_axes": text(toolhead.get("homed_axes"), 3), "speed_mm_s": speed,
             "extruding": extrusion > 0 if extrusion is not None else None,
             "active_extruder": text(toolhead.get("extruder"), 32),
@@ -131,8 +145,9 @@ def normalize(machine, source, status, upstream, klipper, heaters):
         "heaters": heaters,
         "fans": fans,
         "job": {
-            "state": job_state, "file": text(job.get("filename")),
+            "state": job_state, "file": text(job.get("filename"), 4096),
             "progress": max(0, min(progress, 1)) if progress is not None else None,
+            "file_position": byte_offset(sd.get("file_position")), "file_size": byte_offset(sd.get("file_size")),
             "elapsed_s": number(job.get("print_duration")), "remaining_s": None,
             "layer": number(layers.get("current_layer")), "total_layers": number(layers.get("total_layer")),
         },
@@ -158,12 +173,15 @@ class Gateway:
         self.thermal_sample = 0
         self.motion_sample_ms = None
         self.motion_clock_offset = None
+        self.job_id = None
+        self.active_downloads = 0
 
     def reset(self, upstream, klipper="unknown"):
         self.status.clear()
         self.heaters = None
         self.motion_sample_ms = None
         self.motion_clock_offset = None
+        self.job_id = None
         self.upstream = upstream
         self.klipper = klipper
 
@@ -176,6 +194,7 @@ class Gateway:
             }
             self.thermal_sample = now
         packet = normalize(self.machine, self.source, self.status, self.upstream, self.klipper, self.heaters)
+        packet["job"]["id"] = self.available_job_id()
         packet["motion"]["sample_time_ms"] = self.motion_sample_ms
         packet["motion"]["sample_age_ms"] = (
             max(0, now * 1000 - self.motion_sample_ms) if self.motion_sample_ms is not None else None
@@ -183,7 +202,24 @@ class Gateway:
         return packet
 
     def update_status(self, delta, eventtime, now):
+        old_job = self.status.get("print_stats", {})
+        old_file, old_state = old_job.get("filename"), old_job.get("state")
+        old_elapsed = number(old_job.get("print_duration"))
+        old_size = byte_offset(self.status.get("virtual_sdcard", {}).get("file_size"))
         merge_status(self.status, delta)
+        if "state" in mapping(delta.get("webhooks")):
+            self.klipper = text(self.status["webhooks"]["state"], 32) or "unknown"
+        job = self.status.get("print_stats", {})
+        filename, state = job.get("filename"), job.get("state")
+        elapsed = number(job.get("print_duration"))
+        size = byte_offset(self.status.get("virtual_sdcard", {}).get("file_size"))
+        if self.source != "moonraker" or state not in ("printing", "paused", "complete") or not valid_filename(filename):
+            self.job_id = None
+        elif (self.job_id is None or old_file != filename or
+              (old_state == "complete" and state != "complete") or
+              (state == "printing" and elapsed is not None and old_elapsed is not None and elapsed < old_elapsed) or
+              (old_size and size and old_size != size)):
+            self.job_id = uuid4().hex
         eventtime = number(eventtime)
         if "live_position" in mapping(delta.get("motion_report")):
             if eventtime is not None:
@@ -192,6 +228,9 @@ class Gateway:
                 self.motion_sample_ms = (eventtime + self.motion_clock_offset) * 1000
             else:
                 self.motion_sample_ms = now * 1000
+
+    def available_job_id(self):
+        return self.job_id if self.upstream == "connected" and self.klipper == "ready" else None
 
     async def consume(self, socket):
         request_id = 0
@@ -258,6 +297,17 @@ class Gateway:
             delay = min(delay * 2, 15)
 
     async def viewer(self, socket):
+        path, _, query = socket.request.path.partition("?")
+        if path == "/active-gcode":
+            if self.active_downloads >= MAX_VIEWERS:
+                await socket.close(1013, "File download limit reached")
+                return
+            self.active_downloads += 1
+            try:
+                await send_active_gcode(self, socket, query.removeprefix("job=") if query.startswith("job=") else None)
+            finally:
+                self.active_downloads -= 1
+            return
         if socket.request.path == "/jog-xy" and self.jog is not None:
             await self.jog_viewer(socket)
             return

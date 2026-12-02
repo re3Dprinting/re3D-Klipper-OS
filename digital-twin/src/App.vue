@@ -30,6 +30,9 @@
           <TwinScene v-if="localCad || cadUrl || (!program && !sourceDemo && state.machine.model === 'GB4' && hasPose)"
             :key="localCad ? localCadRevision : (cadUrl || `${sceneMachine.volume.x}/${sceneMachine.volume.y}/${sceneMachine.volume.z}`)"
             :program="program" :simulation-time="playhead"
+            :live-job="!program && status === 'live' && realPrintActive"
+            :live-program="program ? null : liveView.program" :live-sample="program ? null : liveView.sample"
+            :live-position="program ? null : livePosition"
             :position="program ? sample?.position : state.motion.position" :volume="sceneMachine.volume" :model-name="sceneMachine.name"
             :motion-sample-time="program ? null : state.motion.sample_time_ms" :motion-sample-age="program ? null : state.motion.sample_age_ms"
             :enabled="renderEnabled" :show-trail="!program && trailEnabled"
@@ -40,8 +43,8 @@
             :cad-file="localCad" :cad-url="sceneCadUrl" :cad-telemetry-status="program ? 'simulated' : cadTelemetryStatus"
             :cad-axis-minimum="program ? playbackProfile.minimum : state.motion.axis_minimum"
             :cad-axis-maximum="program ? playbackProfile.maximum : state.motion.axis_maximum"
-            :xy-jog="xyJog" :jog-points="program || localCad ? null : state.xy_jog_points"
-            :jog-commissioning="!program && !localCad && state.xy_jog_commissioning === true"
+            :xy-jog="xyJog" :jog-points="program || localCad || realPrintActive ? null : state.xy_jog_points"
+            :jog-commissioning="!program && !localCad && !realPrintActive && state.xy_jog_commissioning === true"
             :jog-speed="state.xy_jog_speed_mm_s"
             :emergency-stop="emergencyStop" @playback-ready="playbackReady = $event"/>
           <div v-else-if="program || sourceDemo" class="scene-root text-placeholder" role="status"><p>Choose <strong>Open printer model</strong> to load the original Gigabot CAD export (.glb).</p></div>
@@ -96,6 +99,10 @@
           <section class="panel current-job">
             <div class="panel-heading"><div><div class="section-title">Current production job</div><div class="section-sub">Print information</div></div><span v-if="['printing','paused'].includes(state.job.state)" class="tag-blue">ACTIVE JOB</span></div>
             <div class="job-body"><div class="job-illustration">▧</div><div><div class="job-name" :title="state.job.file || 'No job reported'">{{ state.job.file || 'No job reported' }}</div><div class="job-muted">G-code · {{state.machine.name}} · {{state.machine.id}}</div><div class="job-progress"><div :style="{width: progressWidth}"></div></div></div><span class="job-percent">{{ progress }}</span></div>
+            <div v-if="livePathStatus" class="live-path-status" role="status">
+              <span>{{ livePathStatus }}</span>
+              <button v-if="liveView.status === 'error'" class="outline-btn" @click="liveTracker.retry()">Retry</button>
+            </div>
           </section>
         </div>
       </div>
@@ -105,12 +112,14 @@
 </div>
 </template>
 <script setup>
-import {computed,ref,shallowRef,onMounted,onBeforeUnmount} from 'vue'
+import {computed,ref,shallowRef,watch,onMounted,onBeforeUnmount} from 'vue'
 import TwinScene from './components/TwinScene.vue'
-import {MockTelemetry,GatewayTelemetry,emptyTelemetry,formatDuration,requestPrinterAction} from './lib/telemetry.js'
+import {MockTelemetry,GatewayTelemetry,emptyTelemetry,formatDuration,requestPrinterAction,localViewerGateway} from './lib/telemetry.js'
 import {fanReadings} from './lib/thermalOverlays.js'
 import {samplePlayback} from './lib/gcodePlayback.js'
-const gateway = import.meta.env.VITE_TELEMETRY_WS_URL
+import {createLivePrintTracker,measuredPrintPosition} from './lib/livePrintJob.js'
+const configuredGateway = import.meta.env.VITE_TELEMETRY_WS_URL
+const gateway = configuredGateway || localViewerGateway(globalThis.location)
 const configuredCadUrl = import.meta.env.VITE_GB4_CAD_URL
 const cadUrl = configuredCadUrl ?? '/cad/gigabot-4-regular.glb'
 const approximateLiveCad = import.meta.env.VITE_GB4_APPROXIMATE_LIVE === 'true'
@@ -142,7 +151,7 @@ const moveType = computed(() => {
   const { start, end } = move
   return start.x === end.x && start.y === end.y && start.z === end.z ? 'Stationary' : 'Travel'
 })
-let worker = null
+let localRead = null
 let animation = null
 let previousFrame = 0
 
@@ -168,12 +177,30 @@ function useConfiguredModel() {
 }
 
 function cancelRead() {
-  worker?.terminate()
-  worker = null
+  localRead?.abort()
+  localRead = null
   loadingFile.value = ''
 }
 
-function openGcode(event) {
+function parsePrintFile(file, signal) {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted()
+    const reader = new Worker(new URL('./lib/gcodePlayback.worker.js', import.meta.url), { type: 'module' })
+    const finish = () => { signal.removeEventListener('abort', abort); reader.terminate() }
+    const abort = () => { finish(); reject(signal.reason) }
+    signal.addEventListener('abort', abort, { once: true })
+    reader.onmessage = ({ data }) => {
+      finish()
+      if (data.error) reject(new Error(data.error))
+      else resolve(data.program)
+    }
+    reader.onerror = () => { finish(); reject(new Error('Could not read the G-code file.')) }
+    reader.onmessageerror = () => { finish(); reject(new Error('Could not receive the parsed G-code file.')) }
+    try { reader.postMessage(file) } catch (error) { finish(); reject(error) }
+  })
+}
+
+async function openGcode(event) {
   const file = event.target.files?.[0]
   event.target.value = ''
   if (!file || jogInFlight.value) return
@@ -183,32 +210,21 @@ function openGcode(event) {
   loadingFile.value = file.name
   const { machine, motion } = state.value
   const profile = playbackProfile.value ?? { machine, minimum: motion.axis_minimum, maximum: motion.axis_maximum }
+  const request = new AbortController()
+  localRead = request
   try {
-    const reader = new Worker(new URL('./lib/gcodePlayback.worker.js', import.meta.url), { type: 'module' })
-    worker = reader
-    reader.onmessage = ({ data }) => {
-      if (worker !== reader) return
-      cancelRead()
-      if (data.error) {
-        fileError.value = data.error
-        return
-      }
-      pause()
-      playbackProfile.value = profile
-      program.value = data.program
-      filename.value = file.name
-      playbackReady.value = false
-      playhead.value = 0
-    }
-    reader.onerror = () => {
-      if (worker !== reader) return
-      cancelRead()
-      fileError.value = 'Could not read the G-code file.'
-    }
-    reader.postMessage(file)
-  } catch {
-    cancelRead()
-    fileError.value = 'Could not start the G-code reader in this browser.'
+    const parsed = await parsePrintFile(file, request.signal)
+    if (localRead !== request) return
+    pause()
+    playbackProfile.value = profile
+    program.value = parsed
+    filename.value = file.name
+    playbackReady.value = false
+    playhead.value = 0
+  } catch (error) {
+    if (localRead === request) fileError.value = error.message || 'Could not read the G-code file.'
+  } finally {
+    if (localRead === request) { localRead = null; loadingFile.value = '' }
   }
 }
 
@@ -264,6 +280,27 @@ function clock(seconds) {
 }
 const status=ref('connecting'),showSettings=ref(false),renderEnabled=ref(true),trailEnabled=ref(true)
 const streaming = computed(() => ['demo', 'live'].includes(status.value))
+const liveView = shallowRef({ status: 'idle', program: null, sample: null, error: '' })
+const liveTracker = createLivePrintTracker({ parseFile: parsePrintFile, onChange: value => { liveView.value = value } })
+const realPrintActive = computed(() => state.value.source === 'moonraker' && ['printing', 'paused'].includes(state.value.job.state))
+const livePosition = computed(() => status.value === 'live' ? measuredPrintPosition(state.value) : null)
+const livePathStatus = computed(() => {
+  const { status: phase, sample: cursor, program: activeProgram, error } = liveView.value
+  if (phase === 'loading') return 'Loading the active G-code file…'
+  if (phase === 'error') return error
+  if (phase === 'ready') {
+    if (!cursor) return 'Waiting for the printer’s file position.'
+    if (state.value.job.state === 'complete') return 'Print complete.'
+    const line = activeProgram.moves[cursor.moveIndex].lineNumber
+    return `Live toolpath · near G-code line ${line.toLocaleString()}`
+  }
+  return realPrintActive.value && status.value === 'live' && !('id' in state.value.job)
+    ? 'This gateway does not report live toolpath data.' : ''
+})
+watch([state, status, program, loadingFile], () => {
+  if (program.value || loadingFile.value || status.value !== 'live') liveTracker.clear()
+  else liveTracker.update(gateway, state.value)
+})
 const fanStates = computed(() => fanReadings(state.value.fans, streaming.value))
 const connectionLabel = computed(() => status.value === 'demo' ? 'SIMULATED DATA'
   : status.value !== 'live' ? status.value.toUpperCase()
@@ -277,11 +314,11 @@ const cadTelemetryStatus = computed(() => {
   if ((!approximateLiveCad && !state.value.xy_jog_points) || state.value.source !== 'moonraker') return 'uncalibrated'
   return hasPose.value ? 'approximate-live' : 'waiting'
 })
-const xyJog = computed(() => !program.value && !loadingFile.value && sceneCadUrl.value && configuredCadUrl && gateway && cadTelemetryStatus.value === 'approximate-live' &&
+const xyJog = computed(() => !program.value && !loadingFile.value && sceneCadUrl.value && configuredCadUrl && configuredGateway && cadTelemetryStatus.value === 'approximate-live' &&
   Number.isFinite(state.value.xy_jog_speed_mm_s) && state.value.xy_jog_speed_mm_s >= 3 &&
   state.value.xy_jog_points && ['standby', 'complete', 'cancelled'].includes(state.value.job.state)
   ? async (target) => {
-    if (program.value || loadingFile.value || localCad.value || jogInFlight.value) throw new Error('Printer jog unavailable.')
+    if (program.value || loadingFile.value || localCad.value || realPrintActive.value || jogInFlight.value) throw new Error('Printer jog unavailable.')
     const [a, b] = state.value.xy_jog_points
     const timeout = 1000 * (15 + Math.hypot(b[2] - a[2], b[3] - a[3]) / state.value.xy_jog_speed_mm_s)
     jogInFlight.value = true
@@ -293,7 +330,7 @@ const xyJog = computed(() => !program.value && !loadingFile.value && sceneCadUrl
     }
   }
   : null)
-const emergencyStop = computed(() => !program.value && sceneCadUrl.value && configuredCadUrl && gateway && state.value.source === 'moonraker' && state.value.xy_jog_points
+const emergencyStop = computed(() => !program.value && sceneCadUrl.value && configuredCadUrl && configuredGateway && state.value.source === 'moonraker' && state.value.xy_jog_points
   ? () => requestPrinterAction(gateway, '/emergency-stop', { stop: true }, 6500,
     () => "Stop not confirmed. Use the printer's physical stop immediately.")
   : null)
@@ -316,9 +353,11 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', pauseInBackground)
   pause()
   cancelRead()
+  liveTracker.clear()
   disconnect?.()
 })
 </script>
 <style scoped>
 .text-placeholder { display: grid; place-items: center; padding: 1rem; color: var(--muted); text-align: center; }
+.live-path-status { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: 0 1rem 1rem; color: var(--muted); font-size: .85rem; }
 </style>
