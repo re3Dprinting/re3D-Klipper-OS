@@ -21,7 +21,8 @@ export const emptyTelemetry = () => ({
 })
 const initialState = () => ({
   type:'telemetry', version:1, timestamp:now(), machine:{...MACHINE,volume:{...MACHINE.volume}},
-  motion:{position:{x:295,y:300,z:164},homed_axes:'xyz',speed_mm_s:78,extruding:true,active_extruder:'extruder'},
+  motion:{position:{x:295,y:300,z:164},homed_axes:'xyz',speed_mm_s:78,extruding:true,active_extruder:'extruder',
+    motors:{x:{enabled:true,homed:true},y:{enabled:true,homed:true},z:{enabled:true,homed:true}}},
   heaters:{nozzle:{actual:219.4,target:220},nozzle_right:{actual:34.2,target:0},bed:{actual:64.8,target:65}},
   fans:{part_cooling:{speed:.65},hotend_cooling:{speed:1}},
   job:{state:'printing',file:'production_bracket_v3.gcode',progress:.674,elapsed_s:17520,remaining_s:8470,layer:208,total_layers:312},

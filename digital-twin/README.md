@@ -4,6 +4,8 @@ A standalone Vue 3 + Vite + Three.js dashboard for remote browsers, outside the 
 
 ## Run
 
+Small 3D status symbols sit directly on measured flat side faces of the five X/Y/Z motor housings: green home for enabled and homed, yellow power for enabled but unhomed, grey crossed power for disabled, and a question mark for unknown/offline or mixed driver state. They have no floating labels or backing cards. Symbols stay within the casing faces, rotate and move with the motors, respect normal depth occlusion, hide while rendering is paused, and do not intercept controls. `stepper_enable.steppers` supplies real enablement independently of `toolhead.homed_axes`. Both motors on each paired Y/Z axis display that axis's aggregate state (all reported drivers enabled/disabled); no physical left/right driver assignment is assumed. The legend and accessible text readings are under Motion details & warnings. These are reported control states, not measured motor torque, and the symbols send no commands.
+
 Requires Node.js 20.19+ and npm.
 
 ```bash
@@ -70,7 +72,7 @@ Parts tagged `[Printed]`, the Y motor mounts, the front LED cover, and the X- an
 
 The X/Y cable chain connector and its cover use the same black polycarbonate finish as the printed holders. The limit switches have black housings and metal actuators and terminals.
 
-Run the export offline from `digital-twin` with a separate CAD environment. Keep the STEP and generated GLB outside the repository:
+Run the export offline from `digital-twin` with a separate CAD environment. Keep source STEP files and experimental GLB exports outside the repository; the dashboard's configured model is tracked at `public/cad/gigabot-4-regular.glb`:
 
 ```powershell
 python -m venv .venv
@@ -80,7 +82,7 @@ python -m venv .venv
 
 Pass `--gb4-nameplate "$HOME\Downloads\[12540] Name Plate Gigabot 4 [Machined].step"` to replace the GB3+ plate with the actual machined GB4 part. The exporter aligns the four mounting holes and keeps the black plate finish with exposed aluminum lettering. Without this option, the shared base retains its original GB3+ plate.
 
-To make the GB4 Regular CAD the default scene, export with `--gb4-nameplate` and `--include-fff-toolhead` to `public/cad/gigabot-4-regular.glb` (create `public/cad` first). The local GLB is ignored by Git. Set `VITE_GB4_CAD_URL=/cad/gigabot-4-regular.glb` in `.env.local` and restart Vite. With no configured model, the dashboard uses the illustrative scene. **Open local GLB** still opens a separate manual preview.
+The tracked GB4 Regular CAD is at `public/cad/gigabot-4-regular.glb`. To regenerate it, export with `--gb4-nameplate` and `--include-fff-toolhead` to a new filename, then replace the tracked model after validating it. Set `VITE_GB4_CAD_URL=/cad/gigabot-4-regular.glb` in `.env.local` and restart Vite. With no configured model, the dashboard uses the illustrative scene. **Open local GLB** still opens a separate manual preview.
 
 The configured GB4 defaults to **Follow telemetry**. The simulator scales homed XYZ across the preview travel. For a physical GB4, set `VITE_GB4_APPROXIMATE_LIVE=true` and restart Vite to opt in. X/Y are scaled from Klipper's reported limits. Z sets the displayed nozzle-to-bed gap in millimeters, with negative Z shown at contact rather than through the bed. The CAD's bottommost carriage geometry must be the nozzle tips for this to work. This is approximate, not machine-calibrated. If homing, current telemetry, valid travel limits, or the CAD reference gap are unavailable, or a position is out of range, the model holds its last pose. Turn off **Follow telemetry** to access the manual sliders. Nothing sends printer commands.
 

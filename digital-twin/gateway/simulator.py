@@ -10,6 +10,8 @@ def initial_status():
         "toolhead": {"position": [295, 300, 164, 0], "homed_axes": "xyz", "extruder": "extruder"},
         "motion_report": {"live_position": [295, 300, 164, 0], "live_velocity": 45,
                           "live_extruder_velocity": 1.2},
+        "stepper_enable": {"steppers": {"stepper_x": True, "stepper_y": True, "stepper_y1": True,
+                                       "stepper_z": True, "stepper_z1": True}},
         "print_stats": {"state": "printing", "filename": "simulated-bracket.gcode",
                         "print_duration": 1024, "info": {"current_layer": 124, "total_layer": 230}},
         "virtual_sdcard": {"progress": 0.54},

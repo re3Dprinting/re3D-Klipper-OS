@@ -23,6 +23,7 @@ FAN_OBJECTS = {
 OBJECTS = {
     "toolhead": ["position", "homed_axes", "extruder", "axis_minimum", "axis_maximum"],
     "motion_report": ["live_position", "live_velocity", "live_extruder_velocity"],
+    "stepper_enable": ["steppers"],
     "print_stats": ["state", "filename", "print_duration", "info"],
     "virtual_sdcard": ["progress"],
     "extruder": ["temperature", "target"],
@@ -102,6 +103,19 @@ def normalize(machine, source, status, upstream, klipper, heaters):
         fan_speed = number(status.get(name, {}).get("speed"))
         fans[key] = {"speed": fan_speed if fan_speed is not None and 0 <= fan_speed <= 1 else None,
                      "source": name}
+    steppers = mapping(mapping(status.get("stepper_enable")).get("steppers"))
+    homed = text(toolhead.get("homed_axes"), 3)
+    motors = {}
+    for axis in "xyz":
+        prefix = f"stepper_{axis}"
+        drivers = {name: enabled if type(enabled) is bool else None
+                   for name, enabled in steppers.items()
+                   if name == prefix or (name.startswith(prefix) and name[len(prefix):].isdigit())}
+        values = list(drivers.values())
+        enabled = True if values and all(value is True for value in values) else (
+            False if values and all(value is False for value in values) else None)
+        motors[axis] = {"enabled": enabled, "homed": axis in homed if homed is not None else None,
+                        "drivers": drivers}
     return {
         "type": "telemetry", "version": 1, "source": source, "machine": machine,
         "connection": {"moonraker": upstream, "klipper": klipper},
@@ -112,6 +126,7 @@ def normalize(machine, source, status, upstream, klipper, heaters):
             "active_extruder": text(toolhead.get("extruder"), 32),
             "axis_minimum": coordinates(toolhead.get("axis_minimum")),
             "axis_maximum": coordinates(toolhead.get("axis_maximum")),
+            "motors": motors,
         },
         "heaters": heaters,
         "fans": fans,

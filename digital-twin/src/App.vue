@@ -22,6 +22,7 @@
             :enabled="renderEnabled" :show-trail="trailEnabled"
             :heaters="state.heaters" :active-extruder="state.motion.active_extruder"
             :fans="state.fans"
+            :motors="state.motion.motors"
             :telemetry-available="streaming"
             :cad-url="cadUrl" :cad-telemetry-status="cadTelemetryStatus"
             :cad-axis-minimum="state.motion.axis_minimum" :cad-axis-maximum="state.motion.axis_maximum"

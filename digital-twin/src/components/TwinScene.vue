@@ -62,6 +62,8 @@
       <p v-if="jogStatus" role="status">{{ jogStatus }}</p>
       <details class="motion-details">
       <summary>Motion details &amp; warnings</summary>
+      <p>Motor housing symbols: green home = homed and enabled; yellow power = enabled, not homed; grey crossed power = disabled; ? = unavailable or mixed driver states. Paired Y/Z motors show the shared axis state, not an independently verified left/right driver assignment.</p>
+      <p>Reported motor axes: {{ motorStates.map(motor => `${motor.axis.toUpperCase()}: ${motor.label}`).join('; ') }}</p>
       <p v-if="jogCommissioning">Two-point commissioning: mapping has not been independently verified. No per-move distance cap; XY travel limits still apply. Speed {{ jogSpeed }} mm/s. Stay at the printer with the physical stop accessible.</p>
       <p v-if="previewReturnPose && followTelemetry">Live model tracking paused during XY preview. Telemetry readings remain live.</p>
       <p v-else-if="followTelemetry && telemetryPose">{{ cadFollowMessage }}</p>
@@ -101,6 +103,7 @@ import { createCadCableChain } from '../lib/cadCableChain.js'
 import { cadAxes, createCadMotionBuffer, estimatePrinterXY, mapCadPose, mapCalibratedXY, mapLiveCadPose, offsetCadPreviewTarget } from '../lib/cadMotion.js'
 import { cadHotendAnchors, fanReadings, hoveredThermalPart, layoutThermalCallouts, thermalReadings } from '../lib/thermalOverlays.js'
 import { cadFanAnchors, createFanRotations } from '../lib/fanRotations.js'
+import { cadMotorAnchors, createMotorIndicators, motorReadings } from '../lib/motorOverlays.js'
 
 const props = defineProps({
   position: { type: Object, default: null },
@@ -112,6 +115,7 @@ const props = defineProps({
   showTrail: { type: Boolean, default: true },
   heaters: { type: Object, default: () => ({}) },
   fans: { type: Object, default: () => ({}) },
+  motors: { type: Object, default: () => ({}) },
   activeExtruder: { type: String, default: null },
   telemetryAvailable: { type: Boolean, default: false },
   cadFile: { type: File, default: null },
@@ -133,6 +137,8 @@ const webglUnavailable = ref(false)
 const cadReady = ref(false)
 const cadError = ref('')
 const thermalLayout = ref([])
+const motorStates = computed(() => motorReadings(props.motors, props.telemetryAvailable))
+let motorIndicators
 const fanStates = computed(() => fanReadings(props.fans, props.telemetryAvailable))
 const thermalCards = computed(() => {
   const readings = thermalReadings(props.heaters, props.activeExtruder, props.telemetryAvailable)
@@ -341,6 +347,9 @@ async function loadCad(grid) {
     grid.position.y = cadBounds.min.y - 1
     scene.add(model)
     thermalModel = model
+    motorIndicators = createMotorIndicators(props.cadUrl ? cadMotorAnchors(model) : [])
+    scene.add(motorIndicators.group)
+    syncMotorIndicators()
     initializeFanAnimation()
     hasCadMotion.value = Boolean(cadMotion)
     cadReady.value = true
@@ -684,10 +693,20 @@ watch(() => props.xyJog, (request, previous) => {
 function redrawCad() {
   if (cadReady.value && props.enabled && !document.hidden) {
     if (fanAnimation?.group.visible) fanAnimation.update(fanStates.value, performance.now() / 1000)
+    motorIndicators?.update(motorStates.value)
     renderer.render(scene, camera)
     updateThermalOverlays()
   }
 }
+
+function syncMotorIndicators() {
+  if (!motorIndicators) return
+  motorIndicators.group.visible = props.enabled && !document.hidden
+  motorIndicators.update(motorStates.value)
+  redrawCad()
+}
+
+watch([motorStates, () => props.enabled], syncMotorIndicators)
 
 function updateThermalOverlays() {
   let hovered = null
@@ -820,6 +839,7 @@ watch(() => props.enabled, (enabled) => {
 watch(() => props.showTrail, clearTrail)
 watch(showPanels, (visible) => { if (machine) machine.enclosure.visible = visible })
 onMounted(createScene)
+onMounted(() => document.addEventListener('visibilitychange', syncMotorIndicators))
 function disposeScene(root) {
   const resources = new Set()
   root?.traverse((object) => {
@@ -845,6 +865,7 @@ onBeforeUnmount(() => {
   stopCadFrames()
   document.removeEventListener('visibilitychange', syncAnimation)
   document.removeEventListener('visibilitychange', syncCadPreview)
+  document.removeEventListener('visibilitychange', syncMotorIndicators)
   observer?.disconnect()
   controls?.dispose()
   disposeScene(scene)
