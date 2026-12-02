@@ -35,20 +35,20 @@ export function createCadMotionBuffer(initialPose, initialTime) {
     lastSourceTime = timing.time
     return timing.time + clockOffset
   }
-  function reset(pose, arrival, timing) {
+  function reset(pose, arrival, timing, pathTime, pathMatched = false) {
     clockOffset = null
     lastSourceTime = null
     const time = sampleTime(arrival, timing)
-    samples = [{ pose: { ...pose }, time }]
+    samples = [{ pose: { ...pose }, time, pathTime, pathMatched }]
   }
   reset(initialPose, initialTime)
-  function push(pose, arrival, timing) {
+  function push(pose, arrival, timing, pathTime, pathMatched = false) {
     // Temperature/fan packets can repeat a cached position; they are not new
     // motion samples and must not add artificial stationary segments.
     if (Number.isFinite(timing?.time) && lastSourceTime !== null && timing.time <= lastSourceTime) return
     const time = sampleTime(arrival, timing)
     if (time < samples.at(-1).time) return
-    const sample = { pose: { ...pose }, time }
+    const sample = { pose: { ...pose }, time, pathTime, pathMatched }
     if (time === samples.at(-1).time) samples[samples.length - 1] = sample
     else samples.push(sample)
     if (samples.length > 16) samples = samples.slice(-16)
@@ -56,7 +56,10 @@ export function createCadMotionBuffer(initialPose, initialTime) {
   function sample(time) {
     const playbackTime = time - delayMs
     while (samples.length > 1 && samples[1].time <= playbackTime) samples.shift()
-    if (samples.length === 1) return { pose: samples[0].pose, done: true }
+    if (samples.length === 1) {
+      const { pose, pathTime } = samples[0]
+      return Number.isFinite(pathTime) ? { pose, pathTime, done: true } : { pose, done: true }
+    }
     const [from, to] = samples
     // After idle or a long gap, ease from the held pose instead of jumping
     // across a segment whose timestamp is far in the past.
@@ -67,8 +70,22 @@ export function createCadMotionBuffer(initialPose, initialTime) {
       y: from.pose.y + (to.pose.y - from.pose.y) * fraction,
       z: from.pose.z + (to.pose.z - from.pose.z) * fraction,
     }
-    return { pose, done: samples.every(sample =>
-      sample.pose.x === pose.x && sample.pose.y === pose.y && sample.pose.z === pose.z) }
+    // Path time is a coordinate on the parsed job, not a clock that runs
+    // forward by itself. Use the same source timestamps as the CAD pose.
+    let pathTime = from.pathTime
+    if (Number.isFinite(pathTime) && Number.isFinite(to.pathTime) && to.pathTime >= pathTime) {
+      pathTime += (to.pathTime - pathTime) * fraction
+    }
+    const done = samples.every(sample => sample.pose.x === pose.x && sample.pose.y === pose.y &&
+      sample.pose.z === pose.z && sample.pathTime === pathTime)
+    const result = { pose, done }
+    if (Number.isFinite(pathTime)) result.pathTime = pathTime
+    if (from.pathMatched && to.pathMatched && to.pathTime > from.pathTime) {
+      result.bracket = {
+        startPose: from.pose, endPose: to.pose, startPathTime: from.pathTime, endPathTime: to.pathTime, fraction,
+      }
+    }
+    return result
   }
   return { reset, push, sample }
 }
