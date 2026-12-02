@@ -24,15 +24,53 @@ export function mapLiveCadPose(position, upper, lower, importedGap) {
   return { ...pose, z: Math.max(0, position.z) - importedGap }
 }
 
-export function interpolateCadPose(from, to, elapsedMs) {
-  // Match the gateway's 5 Hz publish cadence without predicting past a sample.
-  const fraction = Math.max(0, Math.min(1, elapsedMs / 200))
-  if (fraction === 1) return to
-  return {
-    x: from.x + (to.x - from.x) * fraction,
-    y: from.y + (to.y - from.y) * fraction,
-    z: from.z + (to.z - from.z) * fraction,
+export function createCadMotionBuffer(initialPose, initialTime) {
+  const delayMs = 400
+  let samples
+  let clockOffset = null
+  let lastSourceTime = null
+  function sampleTime(arrival, timing) {
+    if (!Number.isFinite(timing?.time) || !Number.isFinite(timing?.age) || timing.age < 0) return arrival
+    clockOffset ??= arrival - timing.age - timing.time
+    lastSourceTime = timing.time
+    return timing.time + clockOffset
   }
+  function reset(pose, arrival, timing) {
+    clockOffset = null
+    lastSourceTime = null
+    const time = sampleTime(arrival, timing)
+    samples = [{ pose: { ...pose }, time }]
+  }
+  reset(initialPose, initialTime)
+  function push(pose, arrival, timing) {
+    // Temperature/fan packets can repeat a cached position; they are not new
+    // motion samples and must not add artificial stationary segments.
+    if (Number.isFinite(timing?.time) && lastSourceTime !== null && timing.time <= lastSourceTime) return
+    const time = sampleTime(arrival, timing)
+    if (time < samples.at(-1).time) return
+    const sample = { pose: { ...pose }, time }
+    if (time === samples.at(-1).time) samples[samples.length - 1] = sample
+    else samples.push(sample)
+    if (samples.length > 16) samples = samples.slice(-16)
+  }
+  function sample(time) {
+    const playbackTime = time - delayMs
+    while (samples.length > 1 && samples[1].time <= playbackTime) samples.shift()
+    if (samples.length === 1) return { pose: samples[0].pose, done: true }
+    const [from, to] = samples
+    // After idle or a long gap, ease from the held pose instead of jumping
+    // across a segment whose timestamp is far in the past.
+    const start = Math.max(from.time, to.time - delayMs)
+    const fraction = Math.max(0, Math.min(1, (playbackTime - start) / (to.time - start)))
+    const pose = {
+      x: from.pose.x + (to.pose.x - from.pose.x) * fraction,
+      y: from.pose.y + (to.pose.y - from.pose.y) * fraction,
+      z: from.pose.z + (to.pose.z - from.pose.z) * fraction,
+    }
+    return { pose, done: samples.every(sample =>
+      sample.pose.x === pose.x && sample.pose.y === pose.y && sample.pose.z === pose.z) }
+  }
+  return { reset, push, sample }
 }
 
 export function offsetCadPreviewTarget(start, dx, dy) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { estimatePrinterXY, interpolateCadPose, mapCadPose, mapCalibratedXY, mapLiveCadPose, offsetCadPreviewTarget } from '../src/lib/cadMotion.js'
+import { createCadMotionBuffer, estimatePrinterXY, mapCadPose, mapCalibratedXY, mapLiveCadPose, offsetCadPreviewTarget } from '../src/lib/cadMotion.js'
 
 const volume = { x: 590, y: 600, z: 600 }
 
@@ -36,11 +36,62 @@ test('live Z tracks the nozzle gap rather than starting at the imported bed heig
   assert.equal(mapLiveCadPose(position, upper, lower, null), null)
 })
 
-test('CAD motion interpolates all three axes and does not overshoot a telemetry sample', () => {
-  const from = { x: -40, y: 80, z: -360 }
-  const to = { x: 20, y: 40, z: -300 }
-  assert.deepEqual(interpolateCadPose(from, to, 100), { x: -10, y: 60, z: -330 })
-  assert.deepEqual(interpolateCadPose(from, to, 250), to)
+test('buffered CAD playback stays continuous through a missed 200 ms update without predicting ahead', () => {
+  const poseAt = time => ({ x: time / 10, y: 20 - time / 20, z: -300 + time / 50 })
+  const buffer = createCadMotionBuffer(poseAt(0), 0)
+  const arrivals = [200, 600, 800]
+  for (let time = 0; time <= 1200; time += 10) {
+    if (arrivals.includes(time)) buffer.push(poseAt(time), time)
+    const expected = poseAt(Math.max(0, time - 400))
+    const actual = buffer.sample(time).pose
+    for (const axis of ['x', 'y', 'z']) assert.ok(Math.abs(actual[axis] - expected[axis]) < 1e-9)
+  }
+  assert.deepEqual(buffer.sample(2000), { pose: poseAt(800), done: true })
+})
+
+test('buffered CAD playback preserves corners and stops rather than overshooting or replaying old motion', () => {
+  const buffer = createCadMotionBuffer({ x: 0, y: 0, z: -300 }, 0)
+  buffer.push({ x: 20, y: 0, z: -300 }, 200)
+  buffer.push({ x: 20, y: 20, z: -300 }, 400)
+  assert.deepEqual(buffer.sample(500).pose, { x: 10, y: 0, z: -300 })
+  assert.deepEqual(buffer.sample(700).pose, { x: 20, y: 10, z: -300 })
+  assert.deepEqual(buffer.sample(900), { pose: { x: 20, y: 20, z: -300 }, done: true })
+  buffer.reset({ x: 5, y: 5, z: -350 }, 1000)
+  assert.deepEqual(buffer.sample(1100), { pose: { x: 5, y: 5, z: -350 }, done: true })
+})
+
+test('source timing removes false stops from repeated positions and uneven gateway delivery', () => {
+  const buffer = createCadMotionBuffer({ x: 0, y: 0, z: 0 }, 0)
+  buffer.reset({ x: 0, y: 0, z: 0 }, 0, { time: 100000, age: 0 })
+  for (let time = 0; time <= 2400; time += 10) {
+    if (time > 0 && time % 200 === 0) {
+      const sourceTime = Math.floor(time / 250) * 250
+      buffer.push({ x: sourceTime / 10, y: 0, z: 0 }, time,
+        { time: 100000 + sourceTime, age: time - sourceTime })
+    }
+    const actual = buffer.sample(time).pose.x
+    assert.ok(Math.abs(actual - Math.max(0, time - 400) / 10) < 1e-8, `time ${time}: ${actual}`)
+  }
+})
+
+test('source timing accounts for an aged first sample and ignores out-of-order copies', () => {
+  const buffer = createCadMotionBuffer({ x: 0, y: 0, z: 0 }, 1000)
+  buffer.reset({ x: 0, y: 0, z: 0 }, 1000, { time: 5000, age: 200 })
+  buffer.push({ x: 25, y: 0, z: 0 }, 1200, { time: 5250, age: 150 })
+  buffer.push({ x: -100, y: 0, z: 0 }, 1250, { time: 5000, age: 450 })
+  assert.equal(buffer.sample(1400).pose.x, 20)
+  assert.deepEqual(buffer.sample(1450), { pose: { x: 25, y: 0, z: 0 }, done: true })
+})
+
+test('buffered CAD playback resumes gently after long idle and sleeps for unchanged readings', () => {
+  const origin = { x: 0, y: 0, z: -300 }
+  const buffer = createCadMotionBuffer(origin, 0)
+  buffer.push(origin, 2000)
+  assert.deepEqual(buffer.sample(2000), { pose: origin, done: true })
+  buffer.push({ ...origin, x: 100 }, 10000)
+  assert.deepEqual(buffer.sample(10000).pose, origin)
+  assert.equal(buffer.sample(10200).pose.x, 50)
+  assert.deepEqual(buffer.sample(10400), { pose: { ...origin, x: 100 }, done: true })
 })
 
 test('drag targets move relative to the starting XY and stay inside preview travel', () => {

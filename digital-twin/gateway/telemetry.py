@@ -16,6 +16,10 @@ from .jog import JogCalibration, emergency_stop, execute_xy_jog
 
 
 LOG = logging.getLogger("telemetry")
+FAN_OBJECTS = {
+    "part_cooling": ("fan",),
+    "hotend_cooling": ("heater_fan heatbreak_fan", "heater_fan e0e1_heater_block_fan"),
+}
 OBJECTS = {
     "toolhead": ["position", "homed_axes", "extruder", "axis_minimum", "axis_maximum"],
     "motion_report": ["live_position", "live_velocity", "live_extruder_velocity"],
@@ -25,6 +29,7 @@ OBJECTS = {
     "extruder1": ["temperature", "target"],
     "heater_bed": ["temperature", "target"],
     "webhooks": ["state"],
+    **{name: ["speed"] for names in FAN_OBJECTS.values() for name in names},
 }
 LOCAL_ORIGINS = [f"http://{host}:{port}" for host in ("127.0.0.1", "localhost")
                  for port in (5173, 4173)]
@@ -75,19 +80,33 @@ def normalize(machine, source, status, upstream, klipper, heaters):
     layers = mapping(job.get("info"))
     position = coordinates(motion.get("live_position"))
     position_source = "motion_report" if position is not None else "toolhead"
-    if position is None:
-        position = coordinates(toolhead.get("position"))
+    commanded = coordinates(toolhead.get("position"))
     speed = number(motion.get("live_velocity"))
+    if position is None:
+        position = commanded
+        if position is None:
+            position_source = None
+    elif speed == 0 and not any(position.values()) and commanded is not None and any(commanded.values()):
+        # Klipper reports stationary zeros while its trap queue is empty after idle.
+        # A conflicting queued endpoint is not a current-position estimate either.
+        position = None
+        position_source = "motion_report_unavailable"
     extrusion = number(motion.get("live_extruder_velocity"))
     progress = number(status.get("virtual_sdcard", {}).get("progress"))
     job_state = text(job.get("state"), 32)
     if klipper in ("shutdown", "error"):
         job_state = klipper
+    fans = {}
+    for key, names in FAN_OBJECTS.items():
+        name = next((name for name in names if name in status), None)
+        fan_speed = number(status.get(name, {}).get("speed"))
+        fans[key] = {"speed": fan_speed if fan_speed is not None and 0 <= fan_speed <= 1 else None,
+                     "source": name}
     return {
         "type": "telemetry", "version": 1, "source": source, "machine": machine,
         "connection": {"moonraker": upstream, "klipper": klipper},
         "motion": {
-            "position": position, "position_source": position_source if position is not None else None,
+            "position": position, "position_source": position_source,
             "homed_axes": text(toolhead.get("homed_axes"), 3), "speed_mm_s": speed,
             "extruding": extrusion > 0 if extrusion is not None else None,
             "active_extruder": text(toolhead.get("extruder"), 32),
@@ -95,6 +114,7 @@ def normalize(machine, source, status, upstream, klipper, heaters):
             "axis_maximum": coordinates(toolhead.get("axis_maximum")),
         },
         "heaters": heaters,
+        "fans": fans,
         "job": {
             "state": job_state, "file": text(job.get("filename")),
             "progress": max(0, min(progress, 1)) if progress is not None else None,
@@ -121,10 +141,14 @@ class Gateway:
         self.klipper = "unknown"
         self.heaters = None
         self.thermal_sample = 0
+        self.motion_sample_ms = None
+        self.motion_clock_offset = None
 
     def reset(self, upstream, klipper="unknown"):
         self.status.clear()
         self.heaters = None
+        self.motion_sample_ms = None
+        self.motion_clock_offset = None
         self.upstream = upstream
         self.klipper = klipper
 
@@ -136,7 +160,23 @@ class Gateway:
                 for alias, obj in (("nozzle", "extruder"), ("nozzle_right", "extruder1"), ("bed", "heater_bed"))
             }
             self.thermal_sample = now
-        return normalize(self.machine, self.source, self.status, self.upstream, self.klipper, self.heaters)
+        packet = normalize(self.machine, self.source, self.status, self.upstream, self.klipper, self.heaters)
+        packet["motion"]["sample_time_ms"] = self.motion_sample_ms
+        packet["motion"]["sample_age_ms"] = (
+            max(0, now * 1000 - self.motion_sample_ms) if self.motion_sample_ms is not None else None
+        )
+        return packet
+
+    def update_status(self, delta, eventtime, now):
+        merge_status(self.status, delta)
+        eventtime = number(eventtime)
+        if "live_position" in mapping(delta.get("motion_report")):
+            if eventtime is not None:
+                if self.motion_clock_offset is None:
+                    self.motion_clock_offset = now - eventtime
+                self.motion_sample_ms = (eventtime + self.motion_clock_offset) * 1000
+            else:
+                self.motion_sample_ms = now * 1000
 
     async def consume(self, socket):
         request_id = 0
@@ -166,7 +206,8 @@ class Gateway:
                 if not isinstance(initial, dict):
                     raise ProtocolError("printer subscription not available")
                 subscribed = True
-                merge_status(self.status, initial)
+                self.update_status(initial, mapping(message.get("result")).get("eventtime"),
+                                   asyncio.get_running_loop().time())
                 self.klipper = text(self.status.get("webhooks", {}).get("state"), 32) or "unknown"
                 self.heaters = None
             elif method in ("notify_klippy_disconnected", "notify_klippy_shutdown"):
@@ -180,7 +221,8 @@ class Gateway:
             elif method == "notify_status_update" and subscribed:
                 params = message.get("params")
                 if isinstance(params, list) and params and isinstance(params[0], dict):
-                    merge_status(self.status, params[0])
+                    self.update_status(params[0], params[1] if len(params) > 1 else None,
+                                       asyncio.get_running_loop().time())
 
     async def read_moonraker(self):
         delay = 1
@@ -270,14 +312,15 @@ class Gateway:
             while True:
                 now = loop.time()
                 packet = self.snapshot(now)
-                if packet != previous or now - last_sent >= HEARTBEAT_INTERVAL:
+                comparison = {**packet, "motion": {**packet["motion"], "sample_age_ms": None}}
+                if comparison != previous or now - last_sent >= HEARTBEAT_INTERVAL:
                     stamp = datetime.now(timezone.utc).isoformat()
                     async with asyncio.timeout(1):
                         await socket.send(json.dumps({**packet, "timestamp": stamp,
                                                       "xy_jog_points": self.jog.points if self.jog else None,
                                                       "xy_jog_commissioning": self.jog.commissioning if self.jog else False,
                                                       "xy_jog_speed_mm_s": self.jog.speed if self.jog else None}, allow_nan=False))
-                    previous, last_sent = packet, now
+                    previous, last_sent = comparison, now
                 await asyncio.sleep(PUBLISH_INTERVAL)
         except TimeoutError:
             LOG.warning("Closing slow telemetry viewer")

@@ -1,13 +1,47 @@
 <template>
   <div class="twin-scene">
   <div ref="root" class="scene-root" @pointerdown.capture="startTargetDrag"
-    @pointermove.capture="moveTargetDrag" @pointerup.capture="endTargetDrag"
+    @pointermove.capture="onScenePointerMove" @pointerup.capture="endTargetDrag"
+    @pointerleave="clearThermalHover"
     @pointercancel.capture="cancelTargetDrag" @lostpointercapture.capture="cancelTargetDrag"
     @keydown="onTargetKey">
     <div class="scene-label top-left">{{ cadUrl ? 'GIGABOT 4 REGULAR' : cadFile ? 'LOCAL CAD' : 'ILLUSTRATIVE MODEL' }} <span v-if="!isCad" class="muted">/ {{ modelName }}</span></div>
     <div v-if="!isCad" class="scene-label top-right">{{ volume.x }} × {{ volume.y }} × {{ volume.z }} mm</div>
     <div v-if="!isCad" class="scene-label bottom-left"><span class="label-heading">X</span> {{ position.x.toFixed(1) }} <span class="label-heading">Y</span> {{ position.y.toFixed(1) }} <span class="label-heading">Z</span> {{ position.z.toFixed(1) }} <span class="muted">mm</span></div>
     <div class="scene-label bottom-right">DRAG TO ORBIT · SCROLL TO ZOOM</div>
+    <div v-if="hasCadMotion && cadUrl && followTelemetry && !telemetryPose" class="scene-label cad-follow-status" role="status">{{ cadFollowMessage }}</div>
+    <div v-if="enabled && !webglUnavailable" class="thermal-overlays">
+      <svg class="thermal-leaders" width="100%" height="100%" aria-hidden="true">
+        <g v-for="card in thermalCards" :key="card.id" :class="{ 'tool-active': card.active }">
+          <path :d="`M ${card.anchorX} ${card.anchorY} L ${card.endX} ${card.endY}`"/>
+          <circle :cx="card.anchorX" :cy="card.anchorY" r="4"/>
+        </g>
+      </svg>
+      <div v-for="card in thermalCards" :key="card.id" class="thermal-callout" :class="{ 'tool-active': card.active }"
+        :style="{ left: `${card.x}px`, top: `${card.y}px`, width: `${card.width}px` }"
+        role="group" :aria-label="`${card.label}: ${card.actual === null ? 'unavailable' : card.actual.toFixed(1) + ' degrees Celsius'}, ${card.status}`">
+        <div class="thermal-callout-label">{{ card.label }} <span v-if="card.active" class="active-tool-dot"></span></div>
+        <div class="thermal-callout-value">{{ card.actual === null ? '—' : card.actual.toFixed(1) }}<small> °C <span>/ {{ card.target === null ? '—' : card.target.toFixed(0) }}°</span></small></div>
+        <div class="thermal-callout-status">{{ card.status }}</div>
+        <div class="callout-fans">
+          <div v-for="fan in fanStates" :key="fan.id">
+            <span class="callout-fan-label">
+              <span class="fan-indicator" :class="{ running: fan.running, unknown: fan.speed === null }"
+                :style="{ '--fan-period': fan.period }" role="img" :aria-label="`${fan.label}: ${fan.output} (reported output)`">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><g class="fan-rotor">
+                  <path v-for="angle in [0,120,240]" :key="angle" :transform="`rotate(${angle} 12 12)`"
+                    d="M12 10 C8 7 9 2 13 3 C18 4 17 9 13 11 Z"/>
+                  <circle cx="12" cy="12" r="2"/>
+                </g></svg>
+              </span>
+              {{ fan.label }}
+            </span>
+            <b>{{ fan.output }}</b>
+          </div>
+          <small>Shared fan outputs · not RPM</small>
+        </div>
+      </div>
+    </div>
     <div v-if="!webglUnavailable && (!isCad || cadReady)" class="view-controls">
       <button v-for="view in ['ISO', 'FRONT', 'TOP']" :key="view" :class="{active: viewMode === view}" :aria-pressed="viewMode === view" @click="setView(view)">{{ view }}</button>
       <button v-if="!isCad" :class="{active: showPanels}" :aria-pressed="showPanels" @click="showPanels = !showPanels">PANELS</button>
@@ -18,15 +52,20 @@
   </div>
     <div v-if="hasCadMotion && cadUrl" class="cad-motion" role="group" aria-label="CAD motion source">
       <label class="cad-follow"><input v-model="followTelemetry" type="checkbox" :disabled="Boolean(previewReturnPose)"> Follow telemetry</label>
-      <p v-if="previewReturnPose && followTelemetry" role="status">Live model tracking paused during XY preview. Telemetry readings remain live.</p>
-      <p v-else-if="followTelemetry && telemetryPose">{{ cadFollowMessage }}</p>
-      <p v-else-if="followTelemetry" role="status">{{ cadFollowMessage }}</p>
       <p v-if="(followTelemetry || previewReturnPose) && cadMotionError" role="status">{{ cadMotionError }}</p>
     </div>
     <div v-if="hasCadMotion && cadUrl" class="cad-motion" role="group" aria-label="XY drag preview">
-      <p v-if="jogCommissioning" role="status">Two-point commissioning: mapping has not been independently verified. No per-move distance cap; XY travel limits still apply. Speed {{ jogSpeed }} mm/s. Stay at the printer with the physical stop accessible.</p>
       <button class="outline-btn" type="button" :disabled="!enabled || (jogPending && !previewTarget)" :aria-pressed="Boolean(previewTarget)"
         @click="togglePreviewTarget">{{ jogPoints ? (previewTarget ? 'Disable drag-to-move' : 'Enable drag-to-move') : (previewTarget ? 'Clear XY target' : 'Preview XY target') }}</button>
+      <button v-if="emergencyStop || jogPending" class="outline-btn emergency-stop" type="button" @click="stopPrinter">Emergency stop printer</button>
+      <p v-if="stopStatus" role="alert">{{ stopStatus }}</p>
+      <p v-if="jogStatus" role="status">{{ jogStatus }}</p>
+      <details class="motion-details">
+      <summary>Motion details &amp; warnings</summary>
+      <p v-if="jogCommissioning">Two-point commissioning: mapping has not been independently verified. No per-move distance cap; XY travel limits still apply. Speed {{ jogSpeed }} mm/s. Stay at the printer with the physical stop accessible.</p>
+      <p v-if="previewReturnPose && followTelemetry">Live model tracking paused during XY preview. Telemetry readings remain live.</p>
+      <p v-else-if="followTelemetry && telemetryPose">{{ cadFollowMessage }}</p>
+      <p v-if="followTelemetry && telemetryPose">Normal model playback buffers about 0.4 s to smooth telemetry timing. Numeric readings remain current. Physical drag-to-move and reduced-motion mode bypass the buffer.</p>
       <p v-if="previewTarget && jogPending" role="status">XY move in progress. Dragging is locked until completion. Disabling drag-to-move does not stop the current move; use emergency stop if needed.</p>
       <p v-else-if="previewTarget && jogPoints" role="status">Physical drag-to-move armed at {{ jogSpeed }} mm/s: releasing the dragged target requests an XY move immediately. It stays armed after successful moves until you disable it. Verify clearance before dragging. Arrow keys then Enter also request movement.</p>
       <p v-else-if="previewTarget">Drag and release to move the model only. With the canvas focused, use the arrow keys and press Enter to apply.</p>
@@ -38,12 +77,10 @@
         <p v-if="confirmedTarget">{{ jogCommissioning ? 'Two-point estimated destination' : 'Calibrated destination' }}: X {{ confirmedTarget.x.toFixed(2) }}, Y {{ confirmedTarget.y.toFixed(2) }} mm. Verify the path is clear. Z will not move.</p>
         <p v-else>Target is outside the calibrated XY area.</p>
       </template>
-      <button v-if="emergencyStop || jogPending" class="outline-btn emergency-stop" type="button" @click="stopPrinter">Emergency stop printer</button>
-      <p v-if="stopStatus" role="alert">{{ stopStatus }}</p>
-      <p v-if="jogStatus" role="status">{{ jogStatus }}</p>
+      </details>
     </div>
     <div v-if="hasCadMotion && !followTelemetry && !previewReturnPose" class="cad-motion" role="group" aria-label="Manual CAD motion">
-      <p>Manual offsets from CAD pose · preview only. {{ hasCadChains ? 'Chains follow motion; belts stay static.' : 'Belts and chains stay static.' }}</p>
+      <details class="motion-details"><summary>Manual preview details</summary><p>Manual offsets from CAD pose · preview only. {{ hasCadChains ? 'Chains follow motion; belts stay static.' : 'Belts and chains stay static.' }}</p></details>
       <label v-for="axis in manualCadAxes" :key="axis.key">
         <span>{{ axis.label }}: {{ Number(cadPose[axis.key].toFixed(1)) }} mm</span>
         <input v-model.number="cadPose[axis.key]" type="range" :aria-label="axis.label"
@@ -61,14 +98,22 @@ import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { createGigabot4, mapGigabot4Position } from '../lib/gigabot4.js'
 import { createCadCableChain } from '../lib/cadCableChain.js'
-import { cadAxes, estimatePrinterXY, interpolateCadPose, mapCadPose, mapCalibratedXY, mapLiveCadPose, offsetCadPreviewTarget } from '../lib/cadMotion.js'
+import { cadAxes, createCadMotionBuffer, estimatePrinterXY, mapCadPose, mapCalibratedXY, mapLiveCadPose, offsetCadPreviewTarget } from '../lib/cadMotion.js'
+import { cadHotendAnchors, fanReadings, hoveredThermalPart, layoutThermalCallouts, thermalReadings } from '../lib/thermalOverlays.js'
+import { cadFanAnchors, createFanRotations } from '../lib/fanRotations.js'
 
 const props = defineProps({
   position: { type: Object, default: null },
+  motionSampleTime: { type: Number, default: null },
+  motionSampleAge: { type: Number, default: null },
   volume: { type: Object, required: true },
   modelName: { type: String, default: 'Gigabot 4' },
   enabled: { type: Boolean, default: true },
   showTrail: { type: Boolean, default: true },
+  heaters: { type: Object, default: () => ({}) },
+  fans: { type: Object, default: () => ({}) },
+  activeExtruder: { type: String, default: null },
+  telemetryAvailable: { type: Boolean, default: false },
   cadFile: { type: File, default: null },
   cadUrl: { type: String, default: '' },
   cadTelemetryStatus: { type: String, default: 'waiting' },
@@ -87,6 +132,15 @@ const showPanels = ref(true)
 const webglUnavailable = ref(false)
 const cadReady = ref(false)
 const cadError = ref('')
+const thermalLayout = ref([])
+const fanStates = computed(() => fanReadings(props.fans, props.telemetryAvailable))
+const thermalCards = computed(() => {
+  const readings = thermalReadings(props.heaters, props.activeExtruder, props.telemetryAvailable)
+  return thermalLayout.value.map((card) => ({ ...card, ...readings.find((reading) => reading.id === card.id) }))
+})
+let thermalAnchors = []
+let thermalModel, hoverPointer, hoverFrame = null
+const hoverRay = new THREE.Raycaster()
 const hasCadMotion = ref(false)
 const hasCadChains = ref(false)
 const cadMotionError = ref('')
@@ -140,8 +194,10 @@ const maxTrailPoints = 95
 const trail = new Float32Array(maxTrailPoints * 3)
 let renderer, scene, camera, controls, machine, observer, trailLine, trailAttribute
 let frame = null
+let fanAnimation, fanFrame = null, fanLast = 0, reducedMotion
 let cadFrame = null
 let cadTarget = null
+const cadPlayback = createCadMotionBuffer(zeroCadPose(), performance.now())
 let lastFrame = 0
 let trailCount = 0
 let target, display
@@ -155,7 +211,11 @@ function createScene() {
     return
   }
   scene = new THREE.Scene()
-  scene.background = new THREE.Color('#0a1220')
+  reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+  reducedMotion.addEventListener('change', syncFanAnimation)
+  reducedMotion.addEventListener('change', syncCadPreview)
+  document.addEventListener('visibilitychange', syncFanAnimation)
+  scene.background = new THREE.Color('#14171b')
   camera = new THREE.PerspectiveCamera(38, 1, 1, 12000)
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5))
   renderer.toneMapping = THREE.ACESFilmicToneMapping
@@ -170,7 +230,7 @@ function createScene() {
   scene.add(new THREE.HemisphereLight('#e5f2ff', '#586376', 2.2))
   const key = new THREE.DirectionalLight('#fff4e3', 2.7)
   key.position.set(-500, 1400, 900)
-  const grid = new THREE.GridHelper(3000, 32, '#324355', '#1d2938')
+  const grid = new THREE.GridHelper(3000, 32, '#494d54', '#23272c')
   scene.add(key, grid)
 
   if (isCad.value) {
@@ -191,6 +251,11 @@ function createScene() {
   }
 
   machine = createGigabot4(props.volume)
+  thermalModel = machine.model
+  thermalAnchors = [
+    { id: 'left', object: machine.carriage, local: new THREE.Vector3(0, machine.nozzleHeight, 0) },
+    { id: 'right', object: machine.carriage, local: new THREE.Vector3(54, machine.nozzleHeight, 0) },
+  ]
   scene.add(machine.model)
   machine.enclosure.visible = showPanels.value
   target = mapGigabot4Position(props.position, props.volume, machine.nozzleHeight)
@@ -202,7 +267,7 @@ function createScene() {
   geometry.setAttribute('position', trailAttribute)
   geometry.setDrawRange(0, 0)
   trailLine = new THREE.Line(geometry, new THREE.LineBasicMaterial({
-    color: '#62dfcc', transparent: true, opacity: 0.65,
+    color: '#ffd400', transparent: true, opacity: 0.65,
   }))
   trailLine.frustumCulled = false
   machine.bed.add(trailLine)
@@ -239,6 +304,11 @@ async function loadCad(grid) {
     const bed = model.children.find((node) => node.name === 'Bed')
     const carriage = gantry.children.find((node) => node.name === 'Carriage')
     if (props.cadUrl && !carriage) throw new Error('The configured GB4 CAD is missing its Carriage group.')
+    model.updateMatrixWorld(true)
+    if (carriage) {
+      thermalAnchors = cadHotendAnchors(carriage).map((local, i) =>
+        ({ id: i === 0 ? 'left' : 'right', object: carriage, local }))
+    }
     if (carriage) {
       const frame = model.children.find((node) => node.name === 'Frame')
       const chains = ['ChainX', 'ChainY', 'ChainZ'].map((name, i) =>
@@ -270,6 +340,8 @@ async function loadCad(grid) {
     grid.position.copy(cadBounds.getCenter(new THREE.Vector3()))
     grid.position.y = cadBounds.min.y - 1
     scene.add(model)
+    thermalModel = model
+    initializeFanAnimation()
     hasCadMotion.value = Boolean(cadMotion)
     cadReady.value = true
     setView(viewMode.value)
@@ -297,7 +369,8 @@ async function readCad() {
   return data
 }
 
-watch([cadReady, followTelemetry, telemetryPose, previewReturnPose], syncCadMotion)
+watch([cadReady, followTelemetry, telemetryPose, previewReturnPose,
+  () => Boolean(jogPending.value || (props.jogPoints && previewTarget.value))], syncCadMotion)
 
 function stopCadFrames() {
   if (cadFrame !== null) cancelAnimationFrame(cadFrame)
@@ -306,33 +379,86 @@ function stopCadFrames() {
 
 function syncCadMotion() {
   const pose = telemetryPose.value
-  if (!cadReady.value || !followTelemetry.value || previewReturnPose.value || !pose || !props.enabled || document.hidden) {
+  if (!cadReady.value || !followTelemetry.value || previewReturnPose.value || !props.enabled || document.hidden) {
     stopCadFrames()
     cadTarget = null
     return
   }
-  if (cadTarget && pose.x === cadTarget.x && pose.y === cadTarget.y && pose.z === cadTarget.z) return
-  const previous = cadTarget
+  const now = performance.now()
+  const timing = { time: props.motionSampleTime, age: props.motionSampleAge }
+  if (!pose) {
+    stopCadFrames()
+    if (cadTarget) {
+      cadTarget = { ...cadPose.value }
+      cadPlayback.reset(cadTarget, now)
+    }
+    return
+  }
+  const immediate = !cadTarget || reducedMotion.matches || jogPending.value ||
+    (props.jogPoints && previewTarget.value)
   cadTarget = pose
-  stopCadFrames()
-  if (!previous || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  if (immediate) {
+    stopCadFrames()
+    cadPlayback.reset(pose, now, timing)
     cadPose.value = { ...pose }
     return
   }
-  const from = cadPose.value
-  const start = performance.now()
-  function step(now) {
-    const next = interpolateCadPose(from, pose, now - start)
-    cadPose.value = { ...next }
-    cadFrame = next === pose ? null : requestAnimationFrame(step)
+  cadPlayback.push(pose, now, timing)
+  if (cadFrame === null && !cadPlayback.sample(now).done) {
+    cadFrame = requestAnimationFrame(stepCadMotion)
   }
-  cadFrame = requestAnimationFrame(step)
+}
+
+function stepCadMotion(now) {
+  cadFrame = null
+  const next = cadPlayback.sample(now)
+  if (['x', 'y', 'z'].some(axis => cadPose.value[axis] !== next.pose[axis])) {
+    cadPose.value = { ...next.pose }
+  }
+  if (!next.done) cadFrame = requestAnimationFrame(stepCadMotion)
 }
 
 function syncCadPreview() {
   syncCadMotion()
   redrawCad()
 }
+
+function initializeFanAnimation() {
+  const anchors = props.cadUrl && cadMotion?.carriage ? cadFanAnchors(cadMotion.carriage) : []
+  fanAnimation = createFanRotations(anchors)
+  scene.add(fanAnimation.group)
+  syncFanAnimation()
+}
+
+function syncFanAnimation() {
+  if (!fanAnimation) return
+  const active = !disposed && props.enabled && !document.hidden && !reducedMotion.matches &&
+    fanAnimation.group.children.length > 0 && fanStates.value.some(({ running }) => running)
+  if (active) fanAnimation.update(fanStates.value, performance.now() / 1000)
+  else {
+    fanAnimation.group.visible = false
+    if (fanFrame !== null) cancelAnimationFrame(fanFrame)
+    fanFrame = null
+    fanLast = 0
+  }
+  if (isCad.value) {
+    redrawCad()
+    if (active && fanFrame === null) fanFrame = requestAnimationFrame(renderFanAnimation)
+  }
+}
+
+function renderFanAnimation(now) {
+  fanFrame = null
+  if (disposed || !fanAnimation.group.visible) return
+  if (now - fanLast >= 1000 / 30) {
+    fanLast = now
+    fanAnimation.update(fanStates.value, now / 1000)
+    renderer.render(scene, camera)
+  }
+  fanFrame = requestAnimationFrame(renderFanAnimation)
+}
+
+watch([fanStates, () => props.enabled], syncFanAnimation)
 
 function togglePreviewTarget() {
   const canvas = renderer.domElement
@@ -358,7 +484,7 @@ function togglePreviewTarget() {
   targetPlane.constant = -targetOrigin.y
   if (!targetMarker) {
     targetMarker = new THREE.Mesh(new THREE.RingGeometry(targetRadius * 0.65, targetRadius, 32),
-      new THREE.MeshBasicMaterial({ color: '#62dfcc', side: THREE.DoubleSide, depthTest: false, depthWrite: false }))
+      new THREE.MeshBasicMaterial({ color: '#ffd400', side: THREE.DoubleSide, depthTest: false, depthWrite: false }))
     targetMarker.rotation.x = -Math.PI / 2
     targetMarker.renderOrder = 1
     scene.add(targetMarker)
@@ -386,6 +512,7 @@ function intersectTargetPlane(event) {
 }
 
 function startTargetDrag(event) {
+  clearThermalHover()
   if (!previewTarget.value || !props.enabled || jogPending.value || targetDrag ||
       event.target !== renderer.domElement || event.button !== 0 || !event.isPrimary) return
   const start = intersectTargetPlane(event)
@@ -406,6 +533,30 @@ function moveTargetDrag(event) {
     const { pose, start } = targetDrag
     setTargetPreview(offsetCadPreviewTarget(pose, point.x - start.x, start.z - point.z))
   }
+}
+
+function clearThermalHover() {
+  hoverPointer = null
+  thermalLayout.value = []
+  if (hoverFrame !== null) cancelAnimationFrame(hoverFrame)
+  hoverFrame = null
+}
+
+function onScenePointerMove(event) {
+  moveTargetDrag(event)
+  if (!props.enabled || event.buttons || event.pointerType === 'touch' ||
+      event.target !== renderer?.domElement) {
+    clearThermalHover()
+    return
+  }
+  const { left, top, width, height } = root.value.getBoundingClientRect()
+  hoverPointer = new THREE.Vector2(
+    2 * (event.clientX - left) / width - 1, 1 - 2 * (event.clientY - top) / height,
+  )
+  if (hoverFrame === null) hoverFrame = requestAnimationFrame(() => {
+    hoverFrame = null
+    updateThermalOverlays()
+  })
 }
 
 function finishTargetDrag() {
@@ -445,6 +596,7 @@ async function submitTargetJog() {
     if (!actualPose) throw new Error('Jog finished but reported position cannot be displayed. Check the printer before moving again.')
     stopCadFrames()
     cadTarget = actualPose
+    cadPlayback.reset(actualPose, performance.now())
     cadPose.value = actualPose
     const targetXY = result.target.map(value => value.toFixed(2)).join(', ')
     const actualXYZ = result.actual.map(value => value.toFixed(2)).join(', ')
@@ -530,7 +682,25 @@ watch(() => props.xyJog, (request, previous) => {
 })
 
 function redrawCad() {
-  if (cadReady.value && props.enabled && !document.hidden) renderer.render(scene, camera)
+  if (cadReady.value && props.enabled && !document.hidden) {
+    if (fanAnimation?.group.visible) fanAnimation.update(fanStates.value, performance.now() / 1000)
+    renderer.render(scene, camera)
+    updateThermalOverlays()
+  }
+}
+
+function updateThermalOverlays() {
+  let hovered = null
+  if (hoverPointer && thermalModel && props.enabled) {
+    hoverRay.setFromCamera(hoverPointer, camera)
+    hovered = hoveredThermalPart(hoverRay, thermalModel, thermalAnchors)
+  }
+  const next = layoutThermalCallouts(thermalAnchors.filter(({ id }) => id === hovered).map(({ id, object, local }) =>
+    ({ id, point: object.localToWorld(local.clone()) })), camera, root.value.clientWidth, root.value.clientHeight)
+  const previous = thermalLayout.value
+  if (next.length !== previous.length || next.some((card, i) =>
+    card.id !== previous[i].id || ['x', 'y', 'anchorX', 'anchorY', 'width', 'endX', 'endY']
+      .some((key) => Math.abs(card[key] - previous[i][key]) > 0.25))) thermalLayout.value = next
 }
 
 function setView(mode) {
@@ -620,7 +790,9 @@ function render(timestamp) {
   for (const axis of ['x', 'z', 'bedY']) display[axis] += (target[axis] - display[axis]) * blend
   updateMotion()
   controls.update()
+  if (fanAnimation?.group.visible) fanAnimation.update(fanStates.value, timestamp / 1000)
   renderer.render(scene, camera)
+  updateThermalOverlays()
   frame = requestAnimationFrame(render)
 }
 
@@ -638,6 +810,7 @@ watch(() => [props.position?.x, props.position?.y, props.position?.z], () => {
 })
 watch(() => props.enabled, (enabled) => {
   if (!enabled) {
+    clearThermalHover()
     cancelTargetDrag()
     if (props.jogPoints && previewTarget.value) togglePreviewTarget()
   }
@@ -661,9 +834,14 @@ function disposeScene(root) {
 
 onBeforeUnmount(() => {
   disposed = true
+  clearThermalHover()
   if (targetDrag) finishTargetDrag()
   cadLoad?.abort()
   if (frame !== null) cancelAnimationFrame(frame)
+  if (fanFrame !== null) cancelAnimationFrame(fanFrame)
+  reducedMotion?.removeEventListener('change', syncFanAnimation)
+  reducedMotion?.removeEventListener('change', syncCadPreview)
+  document.removeEventListener('visibilitychange', syncFanAnimation)
   stopCadFrames()
   document.removeEventListener('visibilitychange', syncAnimation)
   document.removeEventListener('visibilitychange', syncCadPreview)
@@ -676,11 +854,44 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.cad-motion { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 12px 19px; }
+.cad-follow-status { top: 45px; left: 20px; max-width: calc(100% - 40px); padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-xs); background: var(--surface-1); color: var(--fg); font-size: 12px; line-height: 1.4; letter-spacing: normal; }
+.fan-indicator { display: inline-flex; color: var(--dim); }
+.fan-indicator svg { display: block; width: 14px; height: 14px; fill: currentColor; }
+.fan-indicator.running { color: var(--brand); }
+.fan-indicator.unknown { opacity: .5; }
+.fan-rotor { transform-origin: 12px 12px; animation: fan-spin var(--fan-period) linear infinite paused; }
+.running .fan-rotor { animation-play-state: running; }
+@keyframes fan-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .fan-rotor { animation: none; } }
+.callout-fans { border-top: 1px solid var(--border); margin-top: 5px; padding-top: 4px; font-size: 9px; color: var(--muted); }
+.callout-fans > div { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.callout-fan-label { display: inline-flex; align-items: center; gap: 4px; }
+.callout-fans b { color: var(--fg); font-weight: 400; }
+.callout-fans small { font-size: 8px; color: var(--dim); }
+.thermal-overlays { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
+.thermal-leaders { position: absolute; inset: 0; overflow: hidden; }
+.thermal-leaders path { fill: none; stroke: var(--muted); stroke-width: 1; opacity: .7; }
+.thermal-leaders circle { fill: var(--surface-0); stroke: var(--muted); stroke-width: 1.5; }
+.thermal-leaders .tool-active path, .thermal-leaders .tool-active circle { stroke: var(--brand); opacity: 1; }
+.thermal-callout { position: absolute; height: 130px; padding: 9px 11px; border: 1px solid var(--border-2); border-radius: var(--radius-sm); background: rgba(24,27,32,.94); box-shadow: var(--shadow-sm); font-variant-numeric: tabular-nums; }
+.thermal-callout.tool-active { border-color: var(--brand-700); box-shadow: 0 0 18px rgba(255,212,0,.1); }
+.thermal-callout-label { display: flex; align-items: center; justify-content: space-between; font-size: 10px; color: var(--muted); }
+.active-tool-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--brand); }
+.thermal-callout-value { font-size: 21px; line-height: 1.35; color: var(--fg); white-space: nowrap; }
+.thermal-callout-value small { font-size: 10px; color: var(--muted); }
+.thermal-callout-value small span { color: var(--dim); }
+.thermal-callout-status { font-size: 9px; color: var(--dim); }
+.tool-active .thermal-callout-status { color: var(--brand); }
+.cad-motion { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 6px 16px; }
 .cad-motion p { flex-basis: 100%; }
+.motion-details { flex-basis: 100%; color: var(--muted); font-size: 12px; }
+.motion-details summary { cursor: pointer; padding: 6px 0; }
+.motion-details summary:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.motion-details p + p { margin-top: 6px; }
 .cad-motion label { display: grid; flex: 1 1 110px; gap: 5px; font-size: 12px; }
-.cad-motion input { width: 100%; accent-color: #4bd8c5; }
+.cad-motion input { width: 100%; accent-color: var(--brand); }
 .cad-motion .cad-follow { display: flex; flex: none; align-items: center; }
 .cad-motion .cad-follow input { width: auto; }
-.cad-motion .emergency-stop { color: #ffd1d1; border-color: #df6969; }
+.cad-motion .emergency-stop { color: var(--fg); border-color: var(--error); background: rgba(239,68,68,.08); }
+.cad-motion .emergency-stop:hover { background: rgba(239,68,68,.18); border-color: var(--error); }
 </style>

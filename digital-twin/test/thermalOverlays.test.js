@@ -1,0 +1,105 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { BoxGeometry, Group, Mesh, PerspectiveCamera, Raycaster, Vector3 } from 'three'
+import { cadHotendAnchors, fanReadings, hoveredThermalPart, layoutThermalCallouts, thermalReadings } from '../src/lib/thermalOverlays.js'
+
+test('thermal callouts identify the selected tool without inferring it from temperature', () => {
+  const heaters = { nozzle: { actual: 220, target: 220 }, nozzle_right: { actual: 28, target: 0 }, bed: { actual: 60, target: 65 } }
+  const readings = thermalReadings(heaters, 'extruder1', true)
+  assert.equal(readings[0].active, false)
+  assert.equal(readings[1].active, true)
+  assert.equal(readings[1].actual, 28)
+  assert.deepEqual(readings.map(({ id }) => id), ['left', 'right'])
+  assert.equal(thermalReadings(heaters, null, true)[0].status, 'Tool unknown')
+  assert.ok(thermalReadings(heaters, 'extruder1', false).every((item) => item.actual === null && !item.active && item.status === 'Offline'))
+  assert.equal(thermalReadings({}, 'extruder', true)[1].status, 'Unavailable')
+})
+
+test('CAD hotend anchors use separate nozzle tips and follow carriage transforms', () => {
+  const carriage = new Group()
+  for (const z of [-0.027, 0.027]) {
+    const tip = new Mesh(new BoxGeometry(0.005, 0.008, 0.005))
+    tip.position.set(0, 0.004, z)
+    carriage.add(tip)
+  }
+  carriage.position.set(0.2, 0.7, 0.1)
+  carriage.updateMatrixWorld(true)
+  const anchors = cadHotendAnchors(carriage)
+  assert.equal(anchors.length, 2)
+  assert.ok(Math.abs(anchors[0].z + 0.027) < 1e-6)
+  assert.ok(Math.abs(anchors[1].z - 0.027) < 1e-6)
+  const old = carriage.localToWorld(anchors[0].clone())
+  carriage.position.z += 0.1
+  assert.ok(Math.abs(carriage.localToWorld(anchors[0].clone()).z - old.z - 0.1) < 1e-6)
+})
+
+test('projected callouts avoid overlap, stay in the viewport, and hide off-screen anchors', () => {
+  const camera = new PerspectiveCamera(38, 1, 1, 100)
+  camera.position.z = 10
+  camera.updateMatrixWorld(true)
+  const anchors = ['left', 'right'].map((id) => ({ id, point: new Vector3(0, 0, 0) }))
+  for (const width of [374, 1000]) {
+    const cards = layoutThermalCallouts(anchors, camera, width, 422)
+    assert.equal(cards.length, 2)
+    for (const [i, card] of cards.entries()) {
+      assert.ok(card.x >= 0 && card.x + card.width <= width)
+      assert.ok(card.y >= 88 && card.y + 130 <= 422)
+      for (const other of cards.slice(i + 1)) {
+        assert.ok(card.x + card.width <= other.x || other.x + other.width <= card.x
+          || card.y + 130 <= other.y || other.y + 130 <= card.y)
+      }
+    }
+  }
+  assert.deepEqual(layoutThermalCallouts([{ id: 'left', point: new Vector3(0, 0, 20) }], camera, 500, 422), [])
+  const first = layoutThermalCallouts(anchors, camera, 500, 422)[0]
+  camera.position.x = 1
+  camera.updateMatrixWorld(true)
+  assert.notEqual(layoutThermalCallouts(anchors, camera, 500, 422)[0].anchorX, first.anchorX)
+})
+
+test('fan animation follows valid output, stops at zero, and never treats missing data as off', () => {
+  const on = fanReadings({ part_cooling: { speed: 0.65 }, hotend_cooling: { speed: 0 } }, true)
+  assert.equal(on[0].running, false)
+  assert.equal(on[0].output, 'Off')
+  assert.equal(on[1].running, true)
+  assert.equal(on[1].output, '65%')
+  const fast = fanReadings({ part_cooling: { speed: 1 } }, true)[1]
+  assert.ok(parseFloat(fast.period) < parseFloat(on[1].period))
+  for (const speed of [undefined, null, NaN, -0.1, 1.1, true]) {
+    const fan = fanReadings({ part_cooling: { speed } }, true)[1]
+    assert.equal(fan.running, false)
+    assert.equal(fan.output, 'Unknown')
+  }
+  assert.ok(fanReadings({ part_cooling: { speed: 1 } }, false).every((fan) => !fan.running && fan.output === 'Unknown'))
+})
+
+test('hover identifies individual hotends, but not the bed, frame or empty space', () => {
+  const model = new Group(), carriage = new Group()
+  model.add(carriage)
+  for (const x of [-27, 27]) {
+    const hotend = new Mesh(new BoxGeometry(20, 60, 20))
+    hotend.position.set(x, 30, 0)
+    carriage.add(hotend)
+  }
+  const bed = new Mesh(new BoxGeometry(200, 8, 200))
+  bed.position.y = -100
+  model.add(bed)
+  const frame = new Mesh(new BoxGeometry(10, 200, 10))
+  frame.position.set(80, 0, 0)
+  model.add(frame)
+  model.updateMatrixWorld(true)
+  const anchors = [
+    { id: 'left', object: carriage, local: new Vector3(-27, 0, 0) },
+    { id: 'right', object: carriage, local: new Vector3(27, 0, 0) },
+  ]
+  const pick = (x, y) => hoveredThermalPart(
+    new Raycaster(new Vector3(x, y, 300), new Vector3(0, 0, -1)), model, anchors)
+  assert.equal(pick(-27, 30), 'left')
+  assert.equal(pick(27, 30), 'right')
+  assert.equal(pick(0, -100), null)
+  assert.equal(pick(80, 30), null)
+  assert.equal(pick(150, 150), null)
+  frame.position.set(-27, 30, 30)
+  model.updateMatrixWorld(true)
+  assert.equal(pick(-27, 30), null)
+})

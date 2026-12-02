@@ -16,6 +16,8 @@ def initial_status():
         "extruder": {"temperature": 219.6, "target": 220},
         "extruder1": {"temperature": 189.4, "target": 190},
         "heater_bed": {"temperature": 64.8, "target": 65},
+        "fan": {"speed": 0.65},
+        "heater_fan heatbreak_fan": {"speed": 1.0},
         "webhooks": {"state": "ready"},
     }
 

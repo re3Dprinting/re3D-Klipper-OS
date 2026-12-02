@@ -3,7 +3,7 @@
  * Sample (versioned) normalized state:
  * {type:'telemetry', version:1, timestamp: ISO, machine:{id,name,model,volume:{x,y,z}},
  *  motion:{position:{x,y,z},homed_axes:'xyz',speed_mm_s,extruding},
- *  heaters:{nozzle:{actual,target},bed:{actual,target}},
+ *  heaters:{nozzle:{actual,target},bed:{actual,target}},fans:{part_cooling:{speed},hotend_cooling:{speed}},
  *  job:{state,file,progress,elapsed_s,remaining_s,layer,total_layers},
  *  system:{cpu_pct,ram_pct,pi_temp_c},connection:{moonraker:'connected',mcu:'ready'}}
  */
@@ -14,6 +14,7 @@ export const emptyTelemetry = () => ({
   machine: { ...MACHINE, id: '—' },
   motion: { position: null, homed_axes: null, speed_mm_s: null, extruding: null },
   heaters: { nozzle: {}, bed: {} },
+  fans: {},
   job: {},
   system: {},
   connection: {},
@@ -21,7 +22,8 @@ export const emptyTelemetry = () => ({
 const initialState = () => ({
   type:'telemetry', version:1, timestamp:now(), machine:{...MACHINE,volume:{...MACHINE.volume}},
   motion:{position:{x:295,y:300,z:164},homed_axes:'xyz',speed_mm_s:78,extruding:true,active_extruder:'extruder'},
-  heaters:{nozzle:{actual:219.4,target:220},bed:{actual:64.8,target:65}},
+  heaters:{nozzle:{actual:219.4,target:220},nozzle_right:{actual:34.2,target:0},bed:{actual:64.8,target:65}},
+  fans:{part_cooling:{speed:.65},hotend_cooling:{speed:1}},
   job:{state:'printing',file:'production_bracket_v3.gcode',progress:.674,elapsed_s:17520,remaining_s:8470,layer:208,total_layers:312},
   system:{cpu_pct:17,ram_pct:31,pi_temp_c:46.2},connection:{moonraker:'connected',klipper:'ready'}
 })

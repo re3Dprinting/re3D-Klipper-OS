@@ -32,6 +32,25 @@ async def until(socket, predicate):
 
 
 class GatewayTest(unittest.IsolatedAsyncioTestCase):
+    def test_motion_sample_timing_survives_cached_packets_and_resets_on_disconnect(self):
+        gateway = Gateway("", MACHINE)
+        gateway.update_status({"motion_report": {"live_position": [1, 2, 3]}}, 500, 10)
+        first = gateway.snapshot(10.2)["motion"]
+        self.assertEqual(first["sample_time_ms"], 10000)
+        self.assertAlmostEqual(first["sample_age_ms"], 200)
+        gateway.update_status({"fan": {"speed": 0.5}}, 500.1, 10.1)
+        cached = gateway.snapshot(10.4)["motion"]
+        self.assertEqual(cached["sample_time_ms"], first["sample_time_ms"])
+        self.assertAlmostEqual(cached["sample_age_ms"], 400)
+        gateway.update_status({"motion_report": {"live_position": [2, 2, 3]}}, 500.25, 10.35)
+        moved = gateway.snapshot(10.4)["motion"]
+        self.assertEqual(moved["sample_time_ms"], 10250)
+        self.assertAlmostEqual(moved["sample_age_ms"], 150)
+        gateway.reset("disconnected")
+        self.assertIsNone(gateway.snapshot(11)["motion"]["sample_time_ms"])
+        gateway.update_status({"motion_report": {"live_position": [4, 2, 3]}}, 1, 12)
+        self.assertEqual(gateway.snapshot(12)["motion"]["sample_time_ms"], 12000)
+
     def test_two_point_commissioning_is_explicit_and_speed_limited(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "commissioning.json"
@@ -138,7 +157,7 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
                 request = json.loads(raw)
                 await requests.put(request["method"])
                 await socket.send(json.dumps({"jsonrpc": "2.0", "id": request["id"],
-                                              "result": {"status": initial_status()}}))
+                                              "result": {"status": initial_status(), "eventtime": 0}}))
 
         async def notify(socket, method, params=None):
             await socket.send(json.dumps({"jsonrpc": "2.0", "method": method, "params": params or []}))
@@ -150,8 +169,13 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
                 async with connect(endpoint, origin=ORIGIN) as first, connect(endpoint, origin=ORIGIN) as second:
                     ready = lambda packet: packet["connection"]["klipper"] == "ready"
                     one, two = await asyncio.gather(until(first, ready), until(second, ready))
-                    self.assertEqual(one["motion"], two["motion"])
+                    self.assertEqual({**one["motion"], "sample_age_ms": None},
+                                     {**two["motion"], "sample_age_ms": None})
+                    self.assertGreaterEqual(one["motion"]["sample_age_ms"], 0)
+                    self.assertGreaterEqual(two["motion"]["sample_age_ms"], 0)
                     self.assertEqual(one["source"], "simulated-moonraker")
+                    self.assertEqual(one["fans"]["part_cooling"]["speed"], 0.65)
+                    self.assertEqual(one["fans"]["hotend_cooling"]["speed"], 1.0)
                     self.assertEqual(requests.get_nowait(), "printer.objects.subscribe")
                     self.assertTrue(requests.empty())
                     original = sockets.get_nowait()
@@ -160,12 +184,23 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
                     changed = await until(first, lambda packet: packet["heaters"]["nozzle"]["actual"] == 223)
                     self.assertEqual(changed["heaters"]["nozzle"]["target"], 220)
                     self.assertEqual(changed["motion"]["position"], one["motion"]["position"])
+                    self.assertEqual(changed["motion"]["sample_time_ms"], one["motion"]["sample_time_ms"])
                     self.assertIsNone(changed["job"]["remaining_s"])
+                    await notify(original, "notify_status_update",
+                                 [{"motion_report": {"live_position": [300, 300, 164, 0]}}, 0.25])
+                    moved = await until(first, lambda packet: packet["motion"]["position"]["x"] == 300)
+                    self.assertAlmostEqual(moved["motion"]["sample_time_ms"] -
+                                           one["motion"]["sample_time_ms"], 250)
+                    await notify(original, "notify_status_update", [{"fan": {"speed": 0}}, 2])
+                    fans_off = await until(first, lambda packet: packet["fans"]["part_cooling"]["speed"] == 0)
+                    self.assertEqual(fans_off["fans"]["hotend_cooling"]["speed"], 1.0)
 
                     await notify(original, "notify_klippy_shutdown")
                     offline = await until(second, lambda packet: packet["connection"]["klipper"] == "shutdown")
                     self.assertIsNone(offline["motion"]["position"])
                     self.assertIsNone(offline["heaters"]["nozzle"]["actual"])
+                    self.assertIsNone(offline["fans"]["part_cooling"]["speed"])
+                    self.assertIsNone(offline["fans"]["hotend_cooling"]["speed"])
                     await notify(original, "notify_klippy_ready")
                     await until(first, ready)
                     self.assertEqual(requests.get_nowait(), "printer.objects.subscribe")
@@ -204,3 +239,53 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(packet["motion"]["speed_mm_s"])
         self.assertIsNone(packet["heaters"]["nozzle"]["actual"])
         self.assertIsNone(packet["job"]["progress"])
+        self.assertIsNone(packet["fans"]["hotend_cooling"]["speed"])
+
+    def test_motion_resuming_after_idle_does_not_report_the_empty_queue_origin(self):
+        gateway = Gateway("", MACHINE)
+        merge_status(gateway.status, {
+            "toolhead": {"position": [348.9726, 179.7888, 103, 0], "homed_axes": "xyz"},
+            "motion_report": {"live_position": [348.9726, 179.7888, 103, 0], "live_velocity": 0},
+            "fan": {"speed": 0.65},
+            "heater_fan heatbreak_fan": {"speed": 1},
+        })
+        self.assertEqual(gateway.snapshot(10)["motion"]["position"],
+                         {"x": 348.9726, "y": 179.7888, "z": 103})
+        merge_status(gateway.status, {
+            "toolhead": {"position": [348.9726, 169.7888, 103, 0]},
+            "motion_report": {"live_position": [0, 0, 0, 0]},
+        })
+        pending = gateway.snapshot(11)["motion"]
+        self.assertIsNone(pending["position"])
+        self.assertEqual(pending["position_source"], "motion_report_unavailable")
+        self.assertEqual(pending["speed_mm_s"], 0)
+        merge_status(gateway.status, {
+            "motion_report": {"live_position": [348.9726, 177.0863, 103, 0], "live_velocity": 100},
+        })
+        moving = gateway.snapshot(12)["motion"]
+        self.assertEqual(moving["position"], {"x": 348.9726, "y": 177.0863, "z": 103})
+        self.assertEqual(moving["position_source"], "motion_report")
+        self.assertEqual(moving["speed_mm_s"], 100)
+
+    def test_actual_origin_positions_remain_available(self):
+        gateway = Gateway("", MACHINE)
+        merge_status(gateway.status, {
+            "toolhead": {"position": [0, 0, 0, 0]},
+            "motion_report": {"live_position": [0, 0, 0, 0], "live_velocity": 0},
+        })
+        self.assertEqual(gateway.snapshot(10)["motion"]["position"], {"x": 0, "y": 0, "z": 0})
+        merge_status(gateway.status, {
+            "toolhead": {"position": [10, 0, 0, 0]},
+            "motion_report": {"live_velocity": 5},
+        })
+        self.assertEqual(gateway.snapshot(11)["motion"]["position"], {"x": 0, "y": 0, "z": 0})
+
+    def test_fan_sources_and_invalid_output(self):
+        gateway = Gateway("", MACHINE)
+        merge_status(gateway.status, {"heater_fan e0e1_heater_block_fan": {"speed": 0.5}})
+        self.assertEqual(gateway.snapshot(10)["fans"]["hotend_cooling"]["speed"], 0.5)
+        merge_status(gateway.status, {"heater_fan heatbreak_fan": {"speed": 0.75}})
+        self.assertEqual(gateway.snapshot(11)["fans"]["hotend_cooling"]["speed"], 0.75)
+        for value in (True, -0.1, 1.1, float("nan")):
+            merge_status(gateway.status, {"fan": {"speed": value}})
+            self.assertIsNone(gateway.snapshot(12)["fans"]["part_cooling"]["speed"])
