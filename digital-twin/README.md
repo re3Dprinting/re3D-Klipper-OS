@@ -4,6 +4,8 @@ A standalone Vue 3 + Vite + Three.js dashboard for remote browsers, outside the 
 
 ## Run
 
+Small 3D status symbols sit directly on measured flat side faces of the five X/Y/Z motor housings: green home for enabled and homed, yellow power for enabled but unhomed, grey crossed power for disabled, and a question mark for unknown/offline or mixed driver state. They have no floating labels or backing cards. Symbols stay within the casing faces, rotate and move with the motors, respect normal depth occlusion, hide while rendering is paused, and do not intercept controls. `stepper_enable.steppers` supplies real enablement independently of `toolhead.homed_axes`. Both motors on each paired Y/Z axis display that axis's aggregate state (all reported drivers enabled/disabled); no physical left/right driver assignment is assumed. The legend and accessible text readings are under Motion details & warnings. These are reported control states, not measured motor torque, and the symbols send no commands.
+
 Requires Node.js 20.19+ and npm.
 
 ```bash
@@ -12,11 +14,13 @@ npm ci
 npm run dev
 ```
 
-Open the local Vite URL shown in your terminal on your development computer, not on the printer touchscreen. The app animates an illustrative Gigabot 4 with clearly labeled simulated data. The model omits the upper hood, rear electrical box, and Z guide rails, but keeps both Z leadscrews. Drag to orbit, scroll to zoom, or use the ISO, FRONT, and TOP presets. Toggle PANELS to hide the translucent lower panels.
+Open the local Vite URL shown in your terminal on your development computer. The dashboard opens the original Gigabot 4 Regular CAD. Choose **Open printer model** to view a different local Gigabot GLB. The demo dashboard labels its simulated data. Drag to orbit, scroll to zoom, or use the ISO, FRONT, and TOP presets.
 
 ## Simulate a G-code file
 
-Choose **Open G-code** in the dashboard, select a plain-text print file, and press **Play**. The file is read in the browser. The active nozzle follows travel and extrusion moves, the bed lowers with Z, and deposited paths stay attached to the plate. Drag the time slider to inspect a move, change the playback speed, or use the **PRINT** camera to frame the part. Return to the demo or telemetry when finished.
+Choose **Open G-code** and select a plain-text print file. Playback uses the same GB4 CAD as the dashboard or the local GLB you chose with **Open printer model**. The model stays selected when you open another print or return to telemetry. **Play** becomes available when the model provides a moving carriage, both nozzle tips, and the build surface. If the scene reports a missing part, choose the complete FFF export.
+
+Press **Play** to watch the active nozzle follow travel and extrusion moves. The bed lowers with Z and carries the deposited paths. Drag the time slider to inspect a move, change the playback speed, or choose the **PRINT** camera to frame the part. G-code and local CAD are read in the browser.
 
 Playback uses the file's printer coordinates in millimeters. T0 and T1 select the left and right nozzles. The player understands linear moves, XY arcs, positioning and extrusion modes, retractions, and timed dwells. Heating waits, firmware macros, acceleration, and machine-specific tool-change sequences are outside the simulation. The clock estimates commanded motion time. The player never sends the imported file or its commands to the printer.
 
@@ -59,8 +63,8 @@ Use `--moonraker ws://127.0.0.1:7125/websocket` instead of `--demo` when running
 **Development only:** The gateway binds to loopback and accepts the default loopback Vite origins (ports 5173 and 4173). The WebSocket does not authenticate local clients; do not expose it directly to the LAN. Before production, add authenticated TLS access and validate the plausible position range, machine coordinate origin, and resource overhead on hardware. Vite environment variables are bundled into frontend code; never place secrets in them.
 
 ## Scope/limitations
-- The model is based on the [Configurator's Gigabot 4 photo](../src/modules/fullpageos/filesystem/opt/mconfig/www/img/gigabot-4.png), not measured CAD. The mock travel is illustrative, not a Klipper configuration.
-- The [dual extruder](https://re3d.org/wp-content/uploads/2023/01/re3D-Gigabot-3D-Printer-Metal-Body-Extruder.jpg) and [moving gantry cable carrier](https://re3d.org/wp-content/uploads/2023/01/re3D-Gigabot-3D-Printer-Cable-Carrier.jpg) follow re:3D's launch photos. The model shows exposed hotends with E3D-style finned heatsinks, omits the fans and optional center probe, and uses the left nozzle as the mock position reference.
+- The illustrative telemetry model, available when the CAD URL is explicitly empty, is based on the [Configurator's Gigabot 4 photo](../src/modules/fullpageos/filesystem/opt/mconfig/www/img/gigabot-4.png), not measured CAD. The mock travel is illustrative, not a Klipper configuration.
+- In the illustrative telemetry model, the [dual extruder](https://re3d.org/wp-content/uploads/2023/01/re3D-Gigabot-3D-Printer-Metal-Body-Extruder.jpg) and [moving gantry cable carrier](https://re3d.org/wp-content/uploads/2023/01/re3D-Gigabot-3D-Printer-Cable-Carrier.jpg) follow re:3D's launch photos. The model shows exposed hotends with E3D-style finned heatsinks, omits the fans and optional center probe, and uses the left nozzle as the mock position reference.
 - The prototype assumes X moves the carriage, +Y moves the bridge away from the front, and +Z lowers the bed beneath the nozzle. Mechanical travel, direction, and origin still need to be verified on a real machine.
 - The optional motion trail shows recent sampled positions relative to the moving bed. It is not a G-code preview, an extrusion record, or precision machine feedback.
 - The navigation sidebar's other pages are illustrative and not implemented.
@@ -76,7 +80,7 @@ Parts tagged `[Printed]`, the Y motor mounts, the front LED cover, and the X- an
 
 The X/Y cable chain connector and its cover use the same black polycarbonate finish as the printed holders. The limit switches have black housings and metal actuators and terminals.
 
-Run the export offline from `digital-twin` with a separate CAD environment. Keep the STEP and generated GLB outside the repository:
+Run the export offline from `digital-twin` with a separate CAD environment. Keep source STEP files and experimental GLB exports outside the repository; the dashboard's configured model is tracked at `public/cad/gigabot-4-regular.glb`:
 
 ```powershell
 python -m venv .venv
@@ -86,7 +90,7 @@ python -m venv .venv
 
 Pass `--gb4-nameplate "$HOME\Downloads\[12540] Name Plate Gigabot 4 [Machined].step"` to replace the GB3+ plate with the actual machined GB4 part. The exporter aligns the four mounting holes and keeps the black plate finish with exposed aluminum lettering. Without this option, the shared base retains its original GB3+ plate.
 
-To make the GB4 Regular CAD the default scene, export with `--gb4-nameplate` and `--include-fff-toolhead` to `public/cad/gigabot-4-regular.glb` (create `public/cad` first). The local GLB is ignored by Git. Set `VITE_GB4_CAD_URL=/cad/gigabot-4-regular.glb` in `.env.local` and restart Vite. With no configured model, the dashboard uses the illustrative scene. **Open local GLB** still opens a separate manual preview.
+The dashboard loads the tracked GB4 Regular CAD from `public/cad/gigabot-4-regular.glb` for telemetry and G-code playback. To regenerate the model, export with `--gb4-nameplate` and `--include-fff-toolhead` to a new filename and validate the export before replacing the tracked file. Set `VITE_GB4_CAD_URL` in `.env.local` and restart Vite to use a different same-origin model.
 
 The configured GB4 defaults to **Follow telemetry**. The simulator scales homed XYZ across the preview travel. For a physical GB4, set `VITE_GB4_APPROXIMATE_LIVE=true` and restart Vite to opt in. X/Y are scaled from Klipper's reported limits. Z sets the displayed nozzle-to-bed gap in millimeters, with negative Z shown at contact rather than through the bed. The CAD's bottommost carriage geometry must be the nozzle tips for this to work. This is approximate, not machine-calibrated. If homing, current telemetry, valid travel limits, or the CAD reference gap are unavailable, or a position is out of range, the model holds its last pose. Turn off **Follow telemetry** to access the manual sliders. Nothing sends printer commands.
 
@@ -111,7 +115,7 @@ For attended **two-point commissioning**, set `"commissioning": true` in the loc
 
 For a separate preview with the GB3 filament toolhead, choose a different output filename and add `--include-fff-toolhead`. This restores the STEP's extruders, fans, covers, and right hotend without duplicating the carriage. The preview mirrors the right hotend geometry to represent the left hotend missing from the source STEP.
 
-In the dashboard's **Machine visualization** panel, choose **Open GB3 GLB** and select the exported file. It stays in your browser and is not uploaded or bundled with the app. **Return to twin** restores the illustrative GB4 visualization.
+Choose **Open printer model** to select the exported GLB. A local model supports manual inspection and compatible G-code playback. Use **View settings** to close it or restore the configured printer model.
 
 New exports include a `Carriage` node under `Gantry` and enable **Manual CAD motion**: positive X moves the carriage right, positive Y moves the gantry rearward, and positive Z lowers the bed. The sliders are offsets from the imported pose (X −250 to +320 mm, Y −250 to +340 mm, Z 0 to +300 mm), not calibrated travel limits. At the rear Y limit, the modeled nozzles reach the back edge of the build surface. **Reset pose** restores the imported positions. Exports with individually grouped chain links animate the X, Y, and Z chains. The X and Y return loops roll along the straight runs as the anchors move; the differently routed Z chain flexes. Belts remain static. Older GLBs without link groups keep their original rigid chains, and GLBs without a `Carriage` node remain static. The controls neither consume telemetry nor send printer commands.
 

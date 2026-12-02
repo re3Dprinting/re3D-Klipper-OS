@@ -5,7 +5,7 @@
     @pointerleave="clearThermalHover"
     @pointercancel.capture="cancelTargetDrag" @lostpointercapture.capture="cancelTargetDrag"
     @keydown="onTargetKey">
-    <div class="scene-label top-left">{{ cadUrl ? 'GIGABOT 4 REGULAR' : cadFile ? 'LOCAL CAD' : 'ILLUSTRATIVE MODEL' }} <span v-if="!isCad" class="muted">/ {{ modelName }}</span></div>
+    <div class="scene-label top-left">{{ cadFile ? cadFile.name : cadUrl ? 'GIGABOT 4 REGULAR' : 'ILLUSTRATIVE MODEL' }} <span v-if="!isCad" class="muted">/ {{ modelName }}</span></div>
     <div v-if="!isCad" class="scene-label top-right">{{ volume.x }} × {{ volume.y }} × {{ volume.z }} mm</div>
     <div v-if="!isCad" class="scene-label bottom-left"><span class="label-heading">X</span> {{ position.x.toFixed(1) }} <span class="label-heading">Y</span> {{ position.y.toFixed(1) }} <span class="label-heading">Z</span> {{ position.z.toFixed(1) }} <span class="muted">mm</span></div>
     <div class="scene-label bottom-right">DRAG TO ORBIT · SCROLL TO ZOOM</div>
@@ -46,10 +46,11 @@
       <button v-for="view in program ? ['ISO', 'FRONT', 'TOP', 'PRINT'] : ['ISO', 'FRONT', 'TOP']" :key="view" :class="{active: viewMode === view}" :aria-pressed="viewMode === view" @click="setView(view)">{{ view }}</button>
       <button v-if="!isCad" :class="{active: showPanels}" :aria-pressed="showPanels" @click="showPanels = !showPanels">PANELS</button>
     </div>
-    <div v-if="webglUnavailable" class="scene-disabled" role="status">WebGL unavailable. {{ program ? 'Simulation coordinates and playback controls are still available.' : 'Telemetry is still shown.' }}</div>
+    <div v-if="webglUnavailable" class="scene-disabled" role="status">WebGL unavailable. {{ program ? 'Use the time slider to inspect simulation coordinates.' : 'Telemetry is still shown.' }}</div>
     <div v-else-if="isCad && !cadReady" class="scene-disabled" role="status">{{ cadError || 'Loading CAD...' }}</div>
     <div v-else-if="!enabled" class="scene-disabled">3D visualization paused to conserve resources</div>
   </div>
+    <p v-if="program && cadReady && playbackModelError" class="cad-motion" role="status">{{ playbackModelError }}</p>
     <div v-if="!program && hasCadMotion && cadUrl" class="cad-motion" role="group" aria-label="CAD motion source">
       <label class="cad-follow"><input v-model="followTelemetry" type="checkbox" :disabled="Boolean(previewReturnPose)"> Follow telemetry</label>
       <p v-if="(followTelemetry || previewReturnPose) && cadMotionError" role="status">{{ cadMotionError }}</p>
@@ -62,6 +63,8 @@
       <p v-if="jogStatus" role="status">{{ jogStatus }}</p>
       <details class="motion-details">
       <summary>Motion details &amp; warnings</summary>
+      <p>Motor housing symbols: green home = homed and enabled; yellow power = enabled, not homed; grey crossed power = disabled; ? = unavailable or mixed driver states. Paired Y/Z motors show the shared axis state, not an independently verified left/right driver assignment.</p>
+      <p>Reported motor axes: {{ motorStates.map(motor => `${motor.axis.toUpperCase()}: ${motor.label}`).join('; ') }}</p>
       <p v-if="jogCommissioning">Two-point commissioning: mapping has not been independently verified. No per-move distance cap; XY travel limits still apply. Speed {{ jogSpeed }} mm/s. Stay at the printer with the physical stop accessible.</p>
       <p v-if="previewReturnPose && followTelemetry">Live model tracking paused during XY preview. Telemetry readings remain live.</p>
       <p v-else-if="followTelemetry && telemetryPose">{{ cadFollowMessage }}</p>
@@ -103,8 +106,9 @@ import { cadHotendAnchors, fanReadings, hoveredThermalPart, layoutThermalCallout
 import { cadFanAnchors, createFanRotations } from '../lib/fanRotations.js'
 import { samplePlayback } from '../lib/gcodePlayback.js'
 import { cadPrintPose, createPlateFrame, createPrintToolpath } from '../lib/twinToolpath.js'
+import { cadMotorAnchors, createMotorIndicators, motorReadings } from '../lib/motorOverlays.js'
 
-const emit = defineEmits(['simulation-model-unavailable'])
+const emit = defineEmits(['playback-ready'])
 const props = defineProps({
   position: { type: Object, default: null },
   program: { type: Object, default: null },
@@ -117,6 +121,7 @@ const props = defineProps({
   showTrail: { type: Boolean, default: true },
   heaters: { type: Object, default: () => ({}) },
   fans: { type: Object, default: () => ({}) },
+  motors: { type: Object, default: () => ({}) },
   activeExtruder: { type: String, default: null },
   telemetryAvailable: { type: Boolean, default: false },
   cadFile: { type: File, default: null },
@@ -137,7 +142,10 @@ const showPanels = ref(true)
 const webglUnavailable = ref(false)
 const cadReady = ref(false)
 const cadError = ref('')
+const playbackModelError = ref('')
 const thermalLayout = ref([])
+const motorStates = computed(() => motorReadings(props.motors, props.telemetryAvailable))
+let motorIndicators
 const fanStates = computed(() => fanReadings(props.fans, props.telemetryAvailable))
 const thermalCards = computed(() => {
   const readings = thermalReadings(props.heaters, props.activeExtruder, props.telemetryAvailable)
@@ -266,9 +274,6 @@ function createScene() {
     { id: 'right', object: machine.carriage, local: new THREE.Vector3(54, machine.nozzleHeight, 0) },
   ]
   scene.add(machine.model)
-  plateFrame = new THREE.Group()
-  plateFrame.position.set(-props.volume.x / 2, 0, props.volume.y / 2)
-  machine.bed.add(plateFrame)
   machine.enclosure.visible = showPanels.value
   target = mapGigabot4Position(props.position, props.volume, machine.nozzleHeight)
   display = { ...target }
@@ -311,12 +316,11 @@ async function loadCad(grid) {
       return
     }
     if (!['Frame', 'Gantry', 'Bed'].every((name) => model.children.some((node) => node.name === name))) {
-      throw new Error('Expected a GB3 export with Frame, Gantry, and Bed groups.')
+      throw new Error('Expected a Gigabot CAD export with Frame, Gantry, and Bed groups.')
     }
     const gantry = model.children.find((node) => node.name === 'Gantry')
     const bed = model.children.find((node) => node.name === 'Bed')
     const carriage = gantry.children.find((node) => node.name === 'Carriage')
-    if (props.cadUrl && !carriage) throw new Error('The configured GB4 CAD is missing its Carriage group.')
     model.updateMatrixWorld(true)
     if (carriage) {
       thermalAnchors = cadHotendAnchors(carriage).map((local, i) =>
@@ -354,8 +358,11 @@ async function loadCad(grid) {
     grid.position.y = cadBounds.min.y - 1
     scene.add(model)
     const surface = bed.children.find(node => (node.userData.name ?? node.name) === 'Build surface')
-    if (surface && thermalAnchors.length === 2) {
-      const bounds = new THREE.Box3().setFromObject(surface, true)
+    const bounds = surface ? new THREE.Box3().setFromObject(surface, true) : null
+    if (!carriage) playbackModelError.value = 'G-code playback requires a Carriage group inside Gantry in this CAD export.'
+    else if (!bounds || bounds.isEmpty()) playbackModelError.value = 'G-code playback requires a Build surface mesh in the Bed group of this CAD export.'
+    else if (thermalAnchors.length !== 2) playbackModelError.value = 'G-code playback requires both nozzle tips in the Carriage group. Open the original GB4 export with its FFF toolhead.'
+    else {
       const center = bounds.getCenter(new THREE.Vector3())
       // The usable XY rectangle is centered on the physical build surface.
       // Store the neutral tip positions before telemetry articulates the model.
@@ -365,6 +372,9 @@ async function loadCad(grid) {
       plateFrame = createPlateFrame(bed, cadPrintOrigin)
     }
     thermalModel = model
+    motorIndicators = createMotorIndicators(props.cadUrl ? cadMotorAnchors(model) : [])
+    scene.add(motorIndicators.group)
+    syncMotorIndicators()
     initializeFanAnimation()
     hasCadMotion.value = Boolean(cadMotion)
     cadReady.value = true
@@ -373,7 +383,6 @@ async function loadCad(grid) {
   } catch (error) {
     if (model) { model.removeFromParent(); disposeScene(model) }
     if (!disposed) cadError.value = `Unable to open CAD: ${error.message}`
-    if (!disposed && props.program) emit('simulation-model-unavailable', cadError.value)
   }
 }
 
@@ -715,10 +724,20 @@ watch(() => props.xyJog, (request, previous) => {
 function redrawCad() {
   if (cadReady.value && props.enabled && !document.hidden) {
     if (fanAnimation?.group.visible) fanAnimation.update(fanStates.value, performance.now() / 1000)
+    motorIndicators?.update(motorStates.value)
     renderer.render(scene, camera)
     updateThermalOverlays()
   }
 }
+
+function syncMotorIndicators() {
+  if (!motorIndicators) return
+  motorIndicators.group.visible = !props.program && props.enabled && !document.hidden
+  motorIndicators.update(motorStates.value)
+  redrawCad()
+}
+
+watch([motorStates, () => props.enabled, () => props.program], syncMotorIndicators)
 
 function updateThermalOverlays() {
   let hovered = null
@@ -749,11 +768,8 @@ function loadPrintProgram() {
     }
     return
   }
-  if (!plateFrame) {
-    if (isCad.value && (cadError.value || cadReady.value)) emit('simulation-model-unavailable',
-      cadError.value || 'The CAD export needs a named build surface and two nozzle tips for print playback.')
-    return
-  }
+  emit('playback-ready', Boolean(plateFrame))
+  if (!plateFrame) return
   if (previewTarget.value) togglePreviewTarget()
   stopCadFrames()
   cadTarget = null
@@ -771,15 +787,7 @@ function syncPrintSample() {
   const sample = printSample.value
   if (!sample || !toolpath) return
   toolpath.reveal(sample)
-  if (cadMotion) {
-    applyCadPose(cadPrintPose(sample.position, sample.tool, cadPrintOrigin, cadPrintNozzles))
-  } else {
-    target = mapGigabot4Position(sample.position, props.volume, machine.nozzleHeight)
-    // The mock pose is referenced to the left nozzle. Bring the selected tip to the deposited bead.
-    target.x -= (thermalAnchors[sample.tool] ?? thermalAnchors[0]).local.x
-    display = { ...target }
-    updateMotion()
-  }
+  applyCadPose(cadPrintPose(sample.position, sample.tool, cadPrintOrigin, cadPrintNozzles))
   if (viewMode.value === 'PRINT' && printFocusY !== null) {
     plateFrame.updateWorldMatrix(true, false)
     const y = plateFrame.matrixWorld.elements[13]
@@ -932,6 +940,7 @@ watch(() => props.enabled, (enabled) => {
 watch(() => props.showTrail, clearTrail)
 watch(showPanels, (visible) => { if (machine) machine.enclosure.visible = visible })
 onMounted(createScene)
+onMounted(() => document.addEventListener('visibilitychange', syncMotorIndicators))
 function disposeScene(root) {
   const resources = new Set()
   root?.traverse((object) => {
@@ -958,6 +967,7 @@ onBeforeUnmount(() => {
   stopCadFrames()
   document.removeEventListener('visibilitychange', syncAnimation)
   document.removeEventListener('visibilitychange', syncCadPreview)
+  document.removeEventListener('visibilitychange', syncMotorIndicators)
   observer?.disconnect()
   controls?.dispose()
   toolpath?.dispose()

@@ -32,6 +32,25 @@ async def until(socket, predicate):
 
 
 class GatewayTest(unittest.IsolatedAsyncioTestCase):
+    def test_motor_enablement_is_independent_of_homing_and_handles_paired_drivers(self):
+        gateway = Gateway("", MACHINE)
+        merge_status(gateway.status, {
+            "toolhead": {"homed_axes": "xz"},
+            "stepper_enable": {"steppers": {"stepper_x": False, "stepper_y": True, "stepper_y1": True,
+                                           "stepper_z": True, "stepper_z1": False, "extruder": True}},
+        })
+        motors = gateway.snapshot(10)["motion"]["motors"]
+        self.assertEqual((motors["x"]["enabled"], motors["x"]["homed"]), (False, True))
+        self.assertEqual((motors["y"]["enabled"], motors["y"]["homed"]), (True, False))
+        self.assertIsNone(motors["z"]["enabled"])
+        self.assertEqual(motors["z"]["drivers"], {"stepper_z": True, "stepper_z1": False})
+        merge_status(gateway.status, {"stepper_enable": {"steppers": {"stepper_z": 1}}})
+        self.assertIsNone(gateway.snapshot(11)["motion"]["motors"]["z"]["enabled"])
+        gateway.reset("disconnected")
+        for motor in gateway.snapshot(12)["motion"]["motors"].values():
+            self.assertIsNone(motor["enabled"])
+            self.assertIsNone(motor["homed"])
+
     def test_motion_sample_timing_survives_cached_packets_and_resets_on_disconnect(self):
         gateway = Gateway("", MACHINE)
         gateway.update_status({"motion_report": {"live_position": [1, 2, 3]}}, 500, 10)
@@ -176,6 +195,8 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(one["source"], "simulated-moonraker")
                     self.assertEqual(one["fans"]["part_cooling"]["speed"], 0.65)
                     self.assertEqual(one["fans"]["hotend_cooling"]["speed"], 1.0)
+                    self.assertTrue(one["motion"]["motors"]["x"]["enabled"])
+                    self.assertTrue(one["motion"]["motors"]["x"]["homed"])
                     self.assertEqual(requests.get_nowait(), "printer.objects.subscribe")
                     self.assertTrue(requests.empty())
                     original = sockets.get_nowait()
@@ -194,6 +215,11 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
                     await notify(original, "notify_status_update", [{"fan": {"speed": 0}}, 2])
                     fans_off = await until(first, lambda packet: packet["fans"]["part_cooling"]["speed"] == 0)
                     self.assertEqual(fans_off["fans"]["hotend_cooling"]["speed"], 1.0)
+                    await notify(original, "notify_status_update",
+                                 [{"stepper_enable": {"steppers": {"stepper_x": False}}}, 3])
+                    disabled = await until(first, lambda packet:
+                                           packet["motion"]["motors"]["x"]["enabled"] is False)
+                    self.assertTrue(disabled["motion"]["motors"]["x"]["homed"])
 
                     await notify(original, "notify_klippy_shutdown")
                     offline = await until(second, lambda packet: packet["connection"]["klipper"] == "shutdown")
@@ -201,6 +227,7 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNone(offline["heaters"]["nozzle"]["actual"])
                     self.assertIsNone(offline["fans"]["part_cooling"]["speed"])
                     self.assertIsNone(offline["fans"]["hotend_cooling"]["speed"])
+                    self.assertIsNone(offline["motion"]["motors"]["x"]["enabled"])
                     await notify(original, "notify_klippy_ready")
                     await until(first, ready)
                     self.assertEqual(requests.get_nowait(), "printer.objects.subscribe")
