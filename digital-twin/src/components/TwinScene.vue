@@ -1006,7 +1006,8 @@ function setView(mode) {
     const angle = THREE.MathUtils.degToRad(camera.fov / 2)
     const halfFov = Math.min(angle, Math.atan(Math.tan(angle) * camera.aspect))
     controls.target.copy(toolFocusWorld)
-    camera.position.copy(toolFocusWorld).addScaledVector(new THREE.Vector3(0.32, 0.2, 1).normalize(),
+    // Look over the front crossbar at both drive gears and all four fan faces.
+    camera.position.copy(toolFocusWorld).addScaledVector(new THREE.Vector3(0.3, 1, 0.3).normalize(),
       (toolFocus.radius + 20) / Math.sin(halfFov))
     controls.update()
     redrawCad()
