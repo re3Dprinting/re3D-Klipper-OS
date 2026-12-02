@@ -22,7 +22,7 @@ from .jog import JogCalibration, emergency_stop, execute_xy_jog
 LOG = logging.getLogger("telemetry")
 FAN_OBJECTS = {
     "part_cooling": ("fan",),
-    "hotend_cooling": ("heater_fan heatbreak_fan", "heater_fan e0e1_heater_block_fan"),
+    "hotend_cooling": ("heater_fan e0e1_heater_block_fan", "heater_fan heatbreak_fan"),
 }
 OBJECTS = {
     "toolhead": ["position", "homed_axes", "extruder", "axis_minimum", "axis_maximum"],
@@ -83,6 +83,52 @@ def merge_status(cache, delta):
             })
 
 
+def shared_hotend_duty(status):
+    # Stock GB4 fff_heaters.cfg uses the same fan for both extruders. Klipper
+    # keeps it on with a positive target, or until both cool to 50 C or below.
+    both_known = True
+    for name in ("extruder", "extruder1"):
+        heater = mapping(status.get(name))
+        target = number(heater.get("target"))
+        actual = number(heater.get("temperature"))
+        if (target is not None and target > 0) or (actual is not None and actual > 50):
+            return 1.0
+        if actual is None or target != 0:
+            both_known = False
+    return 0.0 if both_known else None
+
+
+def fan_readings(status, klipper, ratings):
+    fans = {}
+    for key, names in FAN_OBJECTS.items():
+        source = speed = rpm = None
+        for name in names:
+            fields = mapping(status.get(name))
+            duty = number(fields.get("speed"))
+            tach = number(fields.get("rpm"))
+            speed = duty if duty is not None and 0 <= duty <= 1 else None
+            rpm = tach if tach is not None and tach >= 0 else None
+            if speed is not None or rpm is not None:
+                # Take readings from one physical fan output. Prefer the stock
+                # shared alias when a second heatbreak fan exists on the printer.
+                source = name
+                break
+        speed_source = source if speed is not None else None
+        if key == "hotend_cooling" and klipper == "ready" and (speed is None or source != names[0]):
+            expected = shared_hotend_duty(status)
+            if expected is not None and (speed is None or speed != expected):
+                if speed is not None:
+                    # This alternate heatbreak output tracks a different duty.
+                    # Its tachometer cannot describe the shared GB4 fan pair.
+                    source = rpm = None
+                speed, speed_source = expected, "heater_rule"
+        rating = number(mapping(ratings).get(key))
+        fans[key] = {"speed": speed, "speed_source": speed_source, "rpm": rpm,
+                     "rated_rpm": rating if rating is not None and rating > 0 else None,
+                     "source": source}
+    return fans
+
+
 def normalize(machine, source, status, upstream, klipper, heaters, fan_ratings=None):
     toolhead = status.get("toolhead", {})
     motion = status.get("motion_report", {})
@@ -112,16 +158,6 @@ def normalize(machine, source, status, upstream, klipper, heaters, fan_ratings=N
     job_state = text(job.get("state"), 32)
     if klipper in ("shutdown", "error"):
         job_state = klipper
-    fans = {}
-    for key, names in FAN_OBJECTS.items():
-        name = next((name for name in names if name in status), None)
-        fan_speed = number(status.get(name, {}).get("speed"))
-        rpm = number(status.get(name, {}).get("rpm"))
-        rating = number(mapping(fan_ratings).get(key))
-        fans[key] = {"speed": fan_speed if fan_speed is not None and 0 <= fan_speed <= 1 else None,
-                     "rpm": rpm if rpm is not None and rpm >= 0 else None,
-                     "rated_rpm": rating if rating is not None and rating > 0 else None,
-                     "source": name}
     steppers = mapping(mapping(status.get("stepper_enable")).get("steppers"))
     homed = text(toolhead.get("homed_axes"), 3)
     motors = {}
@@ -150,7 +186,7 @@ def normalize(machine, source, status, upstream, klipper, heaters, fan_ratings=N
             "motors": motors,
         },
         "heaters": heaters,
-        "fans": fans,
+        "fans": fan_readings(status, klipper, fan_ratings),
         "job": {
             "state": job_state, "file": text(job.get("filename"), 4096),
             "progress": max(0, min(progress, 1)) if progress is not None else None,

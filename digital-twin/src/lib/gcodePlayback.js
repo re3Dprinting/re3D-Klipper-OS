@@ -4,6 +4,19 @@ const ORIGIN = { x: 0, y: 0, z: 0 }
 const TURN = 2 * Math.PI
 const EPS = 1e-9
 const MAX_MOVES = 1_000_000
+const HOTEND_FAN_THRESHOLD = 50 // GB4 fff_heaters.cfg
+
+function setFanOutput(events, time, speed) {
+  const last = events.at(-1)
+  if (speed === (last?.speed ?? 0)) return
+  if (last?.time === time) {
+    if (speed === (events.at(-2)?.speed ?? 0)) events.pop()
+    else last.speed = speed
+    return
+  }
+  const dutySeconds = last ? last.dutySeconds + last.speed * (time - last.time) : 0
+  events.push({ time, speed, dutySeconds })
+}
 
 function interpolate(start, end, t) {
   return {
@@ -56,6 +69,8 @@ export function parseGcode(text, options = {}) {
   let width = null, height = null, duration = 0, spatialMoveCount = 0, extrusionMoveCount = 0
   const retracted = new Map()
   const partCooling = []
+  const hotendCooling = []
+  const targets = [0, 0], aboveThreshold = [false, false]
   const moves = []
   // Signed travel at each move boundary. Logical E resets do not turn a drive.
   const filamentTravel = [0, 0]
@@ -70,6 +85,22 @@ export function parseGcode(text, options = {}) {
     tool = nextTool
     // Klipper re-zeros the logical E axis when switching active extruders.
     e = 0
+  }
+
+  function updateHotendFan() {
+    // Both physical hotend fans share one Klipper heater_fan output.
+    const running = targets.some((target, i) => target > 0 || aboveThreshold[i])
+    setFanOutput(hotendCooling, duration, running ? 1 : 0)
+  }
+
+  function setHotendTarget(index, target, waits = false) {
+    if ((index !== 0 && index !== 1) || !Number.isFinite(target) || target < 0) return
+    targets[index] = target
+    // A print-temperature target implies likely retained heat. Klipper's
+    // M109 waits for a nonzero target; M109 S0 only disables the heater.
+    if (target > HOTEND_FAN_THRESHOLD) aboveThreshold[index] = true
+    else if (waits && target > 0) aboveThreshold[index] = false
+    updateHotendFan()
   }
 
   function append(end, seconds, extruding, beadWidth = width, deltaE = 0) {
@@ -143,14 +174,38 @@ export function parseGcode(text, options = {}) {
       }
       continue
     }
-    const code = line.split(/[;*]/, 1)[0].replace(/\([^)]*\)/g, '').trim()
+    const code = line.split(/[;*]/, 1)[0].replace(/\([^)]*\)/g, '').trim().replace(/^N\d+\s*/i, '')
     const activate = /^ACTIVATE_EXTRUDER\s+EXTRUDER=extruder(\d*)\s*$/i.exec(code)
     if (activate) {
       selectTool(Number(activate[1]))
       continue
     }
-    const head = /^(?:N\d+\s*)?([GMT])\s*(\d+)(?![.\d])/i.exec(code)
-    if (!head) continue // Firmware macros are never expanded or executed.
+    const head = /^([GMT])\s*(\d+)(?![.\d])/i.exec(code)
+    if (!head) {
+      // Recognize only literal Klipper commands. Custom firmware macros are
+      // never expanded or executed by the preview.
+      const command = code.split(/\s/, 1)[0].toUpperCase()
+      if (command === 'TURN_OFF_HEATERS') {
+        targets.fill(0)
+        updateHotendFan()
+      } else if (command === 'SET_HEATER_TEMPERATURE' || command === 'TEMPERATURE_WAIT') {
+        const args = Object.fromEntries([...code.toLowerCase().matchAll(/\s+(\w+)=([^\s]+)/g)]
+          .map(([, name, value]) => [name, value.replace(/^(['"])(.*)\1$/, '$2')]))
+        const heater = command === 'TEMPERATURE_WAIT' ? args.sensor : args.heater
+        if (heater !== 'extruder' && heater !== 'extruder1') continue
+        const index = heater === 'extruder' ? 0 : 1
+        if (command === 'SET_HEATER_TEMPERATURE') setHotendTarget(index, Number(args.target ?? 0))
+        else {
+          const low = args.minimum === undefined ? -Infinity : Number(args.minimum)
+          const high = args.maximum === undefined ? Infinity : Number(args.maximum)
+          if (!(low < high)) continue
+          if (high <= HOTEND_FAN_THRESHOLD) aboveThreshold[index] = false
+          else if (low > HOTEND_FAN_THRESHOLD) aboveThreshold[index] = true
+          updateHotendFan()
+        }
+      }
+      continue
+    }
     const command = head[1].toUpperCase() + Number(head[2])
     const words = code.slice(head[0].length)
     const params = {}
@@ -160,16 +215,16 @@ export function parseGcode(text, options = {}) {
       params[match[1].toLowerCase()] = value
     }
     switch (command) {
+      case 'M104': case 'M109':
+        // An unresolved slicer expression does not establish a numeric
+        // temperature or identify the tool receiving it.
+        if (!/[ST]\s*[\[{]/i.test(words)) setHotendTarget(params.t ?? tool, params.s ?? 0, command === 'M109')
+        continue
       case 'M106': case 'M107': {
         // The GB4 part-cooling pair shares Klipper's primary fan output.
         if (params.p !== undefined && params.p !== 0) continue
         const speed = command === 'M107' ? 0 : Math.max(0, Math.min(1, (params.s ?? 255) / 255))
-        const last = partCooling.at(-1)
-        if (speed !== (last?.speed ?? 0)) {
-          const dutySeconds = last ? last.dutySeconds + last.speed * (duration - last.time) : 0
-          if (last?.time === duration) last.speed = speed
-          else partCooling.push({ time: duration, speed, dutySeconds })
-        }
+        setFanOutput(partCooling, duration, speed)
         continue
       }
       case 'G90': relative = false; continue
@@ -241,14 +296,13 @@ export function parseGcode(text, options = {}) {
     }
   }
   return { moves, duration, bounds, spatialMoveCount, extrusionMoveCount, sourceByteLength: sourceEndByte,
-    filamentTravel: Float64Array.from(filamentTravel), partCooling }
+    filamentTravel: Float64Array.from(filamentTravel), partCooling, hotendCooling }
 }
 
 // Integral of commanded fan duty over the file's timeline. This keeps the
 // illustrated rotor phase deterministic when a user pauses or seeks backward.
-export function samplePartCooling(program, seconds) {
-  const events = program?.partCooling
-  const time = Math.max(0, Math.min(program?.duration ?? 0, Number(seconds) || 0))
+function sampleFan(events, duration, seconds) {
+  const time = Math.max(0, Math.min(duration ?? 0, Number(seconds) || 0))
   let low = 0, high = events?.length ?? 0
   while (low < high) {
     const mid = Math.floor((low + high) / 2)
@@ -258,6 +312,14 @@ export function samplePartCooling(program, seconds) {
   const event = events?.[low - 1]
   return event ? { speed: event.speed, dutySeconds: event.dutySeconds + event.speed * (time - event.time) }
     : { speed: 0, dutySeconds: 0 }
+}
+
+export function samplePartCooling(program, seconds) {
+  return sampleFan(program?.partCooling, program?.duration, seconds)
+}
+
+export function sampleHotendCooling(program, seconds) {
+  return sampleFan(program?.hotendCooling, program?.duration, seconds)
 }
 
 export function samplePlayback(program, seconds) {

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseGcode, samplePartCooling, samplePlayback } from '../src/lib/gcodePlayback.js'
+import { parseGcode, sampleHotendCooling, samplePartCooling, samplePlayback } from '../src/lib/gcodePlayback.js'
 
 test('offline part fans track primary fan output and retain their phase across pauses and seeks', () => {
   const program = parseGcode('G4 S1\nM106 S64\nM106 S127.5\nG4 S2\nM106 P2 S255\nM107 P2\nG4 S1\nM107\nG4 S2\nM106\nG4 S1')
@@ -11,6 +11,45 @@ test('offline part fans track primary fan output and retain their phase across p
   assert.deepEqual(samplePartCooling(program, 20), {speed:1, dutySeconds:2.5})
   assert.deepEqual(samplePartCooling(program, 2), {speed:0.5, dutySeconds:0.5})
   assert.deepEqual(samplePartCooling({}, 0), {speed:0, dutySeconds:0})
+})
+
+test('hotend pair responds to either heater independently of the part fan, remembering both tools through cooldown', () => {
+  const program = parseGcode([
+    'G4 S1', 'M104 T1 S220', 'M106 S255', 'G4 S1', 'M109 S210 T0', 'M107', 'G4 S1',
+    'T1', 'M104 S0', 'M109 T0 S0', 'G4 S1', 'TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=44',
+    'G4 S1', "N80 TEMPERATURE_WAIT MAXIMUM=50 SENSOR='extruder1' *27", 'G4 S1',
+  ].join('\n'))
+  assert.deepEqual(program.hotendCooling.map(({time, speed}) => [time, speed]), [[1, 1], [5, 0]])
+  assert.deepEqual(sampleHotendCooling(program, 9), { speed: 0, dutySeconds: 4 })
+  assert.deepEqual(sampleHotendCooling(program, 3.5), { speed: 1, dutySeconds: 2.5 })
+  assert.deepEqual(samplePartCooling(program, 3.5), { speed: 0, dutySeconds: 1 })
+  assert.deepEqual(sampleHotendCooling(program, -1), { speed: 0, dutySeconds: 0 })
+  assert.deepEqual(sampleHotendCooling({}, 1), { speed: 0, dutySeconds: 0 })
+})
+
+test('positive targets run the hotend output even below 50; explicit wait determines retained heat', () => {
+  const program = parseGcode([
+    'T1', 'M104 S20', 'G4 S1', 'M104 S0', 'G4 S1',
+    'SET_HEATER_TEMPERATURE TARGET=220 HEATER=extruder1', 'G4 S1', 'TURN_OFF_HEATERS', 'G4 S1',
+    'TEMPERATURE_WAIT SENSOR=extruder1 MINIMUM=25 MAXIMUM=80', 'G4 S1', 'M109 S40', 'M104 S0', 'G4 S1',
+    'TEMPERATURE_WAIT SENSOR=extruder MINIMUM=100', 'G4 S1', 'TURN_OFF_HEATERS', 'G4 S1',
+    'TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=50', 'G4 S1',
+  ].join('\n'))
+  assert.deepEqual(program.hotendCooling.map(({time, speed}) => [time, speed]),
+    [[0,1], [1,0], [2,1], [5,0], [6,1], [8,0]])
+  assert.deepEqual(sampleHotendCooling(program, program.duration), { speed: 0, dutySeconds: 6 })
+})
+
+test('unresolved heater templates, other sensors, invalid bounds, and inactive tools do not change fan circuits', () => {
+  const program = parseGcode([
+    'M104 T2 S225', 'M109 T3 S200', 'M109 S{hotend_temp}', 'M104 T{initial_tool} S195',
+    'SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=80', 'TEMPERATURE_WAIT SENSOR=heater_bed MINIMUM=75',
+    'TEMPERATURE_WAIT SENSOR=extruder MINIMUM=90 MAXIMUM=40', 'G4 S1', 'M104 S20',
+    'M104 S{nozzle_temp}', 'SET_HEATER_TEMPERATURE HEATER=extruder TARGET={nozzle_temp}', 'G4 S1',
+    'TURN_OFF_HEATERS', 'SET_HEATER_TEMPERATURE HEATER=extruder TARGET=30', 'TURN_OFF_HEATERS', 'G4 S1',
+  ].join('\n'))
+  assert.deepEqual(program.hotendCooling.map(({time, speed}) => [time, speed]), [[1,1], [2,0]])
+  assert.deepEqual(samplePartCooling(program, 2), { speed: 0, dutySeconds: 0 })
 })
 
 function near(actual, expected) {

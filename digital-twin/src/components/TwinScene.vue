@@ -105,10 +105,10 @@ import { createGigabot4, mapGigabot4Position } from '../lib/gigabot4.js'
 import { createCadCableChain } from '../lib/cadCableChain.js'
 import { cadAxes, createCadMotionBuffer, estimatePrinterXY, mapCadPose, mapCalibratedXY, mapLiveCadPose, offsetCadPreviewTarget } from '../lib/cadMotion.js'
 import { cadHotendAnchors, fanReadings, hoveredThermalPart, layoutThermalCallouts, thermalReadings } from '../lib/thermalOverlays.js'
-import { createCadFans } from '../lib/fanRotations.js'
+import { createCadFans, createFanRotations } from '../lib/fanRotations.js'
 import { createExtruderGears } from '../lib/extruderGears.js'
 import { createLiveExtruderDrive, playbackDriveAngles } from '../lib/extruderDrive.js'
-import { samplePartCooling, samplePlayback } from '../lib/gcodePlayback.js'
+import { sampleHotendCooling, samplePartCooling, samplePlayback } from '../lib/gcodePlayback.js'
 import { createRenderResolution } from '../lib/renderResolution.js'
 import { createFrameRateMeter } from '../lib/frameRate.js'
 import { cadPrintPose, createPlateFrame, createPrintToolpath } from '../lib/twinToolpath.js'
@@ -133,6 +133,8 @@ const props = defineProps({
   heaters: { type: Object, default: () => ({}) },
   fans: { type: Object, default: () => ({}) },
   partFanRatedRpm: { type: Number, default: null },
+  hotendFanRatedRpm: { type: Number, default: null },
+  animateFans: { type: Boolean, default: null },
   driveSample: { type: Object, default: null },
   driveMmPerRev: { type: Array, default: () => [] },
   motors: { type: Object, default: () => ({}) },
@@ -163,7 +165,7 @@ const playbackModelError = ref('')
 const thermalLayout = ref([])
 const motorStates = computed(() => motorReadings(props.motors, props.telemetryAvailable))
 let motorIndicators
-const fanStates = computed(() => fanReadings(props.fans, props.telemetryAvailable))
+const fanStates = computed(() => fanReadings(props.fans, props.telemetryAvailable, props.heaters))
 const thermalCards = computed(() => {
   const readings = thermalReadings(props.heaters, props.activeExtruder, props.telemetryAvailable)
   return thermalLayout.value.map((card) => ({ ...card, ...readings.find((reading) => reading.id === card.id) }))
@@ -234,7 +236,8 @@ const maxTrailPoints = 95
 const trail = new Float32Array(maxTrailPoints * 3)
 let renderer, scene, camera, controls, machine, observer, trailLine, trailAttribute
 let frame = null
-let fanAnimation, extruderGears, fansTurning = false, gearsTurning = false, reducedMotion, renderResolution
+let fanAnimation, fanIndicators, playbackFans = [], extruderGears
+let fansTurning = false, gearsTurning = false, reducedMotion, renderResolution
 const driveMotion = createLiveExtruderDrive()
 let cadFrame = null, cadAnimating = false, redrawRequested = false, drawingCad = false
 let cadTarget = null, liveTarget = null
@@ -413,6 +416,10 @@ async function loadCad(grid) {
     scene.add(motorIndicators.group)
     syncMotorIndicators()
     fanAnimation = createCadFans(cadMotion?.carriage)
+    if (fanAnimation.rotors.length) {
+      fanIndicators = createFanRotations(fanAnimation.rotors)
+      scene.add(fanIndicators.group)
+    }
     extruderGears = createExtruderGears(cadMotion?.carriage)
     if (carriage) {
       const focusBounds = new THREE.Box3()
@@ -562,10 +569,11 @@ function applyDrive(now) {
 function syncFanAnimation() {
   if (!fanAnimation) return
   const now = performance.now()
-  const active = !disposed && props.enabled && !document.hidden && !reducedMotion.matches && !props.program
-  fansTurning = active && fanAnimation.rotors.length > 0 && fanStates.value.some(({ running }) => running)
+  if (fanIndicators && (!props.enabled || document.hidden)) fanIndicators.group.visible = false
+  const live = !disposed && props.enabled && !document.hidden && !props.program
+  fansTurning = live && fanMotionEnabled() && fanAnimation.rotors.length > 0 && fanStates.value.some(({ running }) => running)
   if (!fansTurning) fanAnimation.stop()
-  const drive = active && props.telemetryAvailable ? props.driveSample : null
+  const drive = live && !reducedMotion.matches && props.telemetryAvailable ? props.driveSample : null
   if (drive) {
     const tool = { extruder: 0, extruder1: 1 }[drive.tool]
     const extraAge = Number.isFinite(drive.receivedAt) ? Math.max(0, now - drive.receivedAt) : 0
@@ -584,12 +592,24 @@ function syncFanAnimation() {
 
 function applyPlaybackRotations(sample) {
   if (!props.program || !props.enabled || document.hidden) return
-  const { dutySeconds } = samplePartCooling(props.program, props.simulationTime)
-  fanAnimation?.setPlayback(dutySeconds, props.partFanRatedRpm)
+  const part = samplePartCooling(props.program, props.simulationTime)
+  const hotend = sampleHotendCooling(props.program, props.simulationTime)
+  if (fanMotionEnabled()) {
+    fanAnimation?.setPlayback(part.dutySeconds, props.partFanRatedRpm, hotend.dutySeconds, props.hotendFanRatedRpm)
+  }
+  playbackFans = [
+    { id: 'part_cooling', speed: part.speed, running: part.speed > 0 },
+    { id: 'hotend_cooling', speed: hotend.speed, running: hotend.speed > 0 },
+  ]
   extruderGears?.setAngles(...playbackDriveAngles(props.program, sample, props.driveMmPerRev))
 }
 
-watch([fanStates, () => props.driveSample, () => props.driveMmPerRev, () => props.program, () => props.enabled], syncFanAnimation)
+function fanMotionEnabled() {
+  return props.animateFans ?? !reducedMotion.matches
+}
+
+watch([fanStates, () => props.driveSample, () => props.driveMmPerRev, () => props.program, () => props.enabled,
+  () => props.animateFans], syncFanAnimation)
 
 function togglePreviewTarget() {
   const canvas = renderer.domElement
@@ -856,6 +876,10 @@ function drawCad(now) {
     redrawRequested = false
     if (moving) stepCadMotion(now)
     if (fansTurning) fanAnimation.update(fanStates.value, now / 1000)
+    if (fanIndicators) {
+      const seconds = props.program ? props.simulationTime : now / 1000
+      fanIndicators.update(props.program ? playbackFans : fanStates.value, fanMotionEnabled() ? seconds : 0)
+    }
     if (gearsTurning) applyDrive(now)
     if (motorIndicators?.group.visible) motorIndicators.update(motorStates.value)
     const ratio = renderResolution.observe(now, moving || fansTurning || gearsTurning || Boolean(props.program && now - simulationAdvancedAt < 100))

@@ -1,4 +1,4 @@
-import { BufferGeometry, Float32BufferAttribute, Mesh, Vector3 } from 'three'
+import { BufferGeometry, DoubleSide, Float32BufferAttribute, Group, Mesh, MeshBasicMaterial, Shape, ShapeGeometry, Vector3 } from 'three'
 
 const turn = Math.PI * 2
 // A fan without tachometer or nominal RPM uses a readable visual rate.
@@ -15,6 +15,57 @@ export function cadFanAnchors(carriage) {
   ].map(({ position, axis, ...fan }) => ({
     ...fan, object: carriage, local: new Vector3(...position).multiplyScalar(0.001), normal: new Vector3(...axis),
   }))
+}
+
+export function createFanRotations(anchors) {
+  const group = new Group()
+  group.name = 'Fan rotation indicators'
+  group.visible = false
+  const radius = 7, halfWidth = 0.7, headWidth = 2.8, end = 2
+  const shape = new Shape()
+  shape.absarc(0, 0, radius - halfWidth, 0, end, false)
+  shape.lineTo((radius - headWidth) * Math.cos(end), (radius - headWidth) * Math.sin(end))
+  shape.lineTo(radius * Math.cos(end + 0.4), radius * Math.sin(end + 0.4))
+  shape.lineTo((radius + headWidth) * Math.cos(end), (radius + headWidth) * Math.sin(end))
+  shape.lineTo((radius + halfWidth) * Math.cos(end), (radius + halfWidth) * Math.sin(end))
+  shape.absarc(0, 0, radius + halfWidth, end, 0, true)
+  shape.closePath()
+  const geometry = new ShapeGeometry(shape)
+  const material = new MeshBasicMaterial({
+    color: '#38bdf8', transparent: true, opacity: 0.9, depthWrite: false, side: DoubleSide,
+  })
+  const forward = new Vector3(0, 0, 1)
+  const markers = anchors.map((anchor) => {
+    const mount = new Group()
+    mount.name = `${anchor.id} ${anchor.fan} rotation`
+    mount.visible = false
+    const rotor = new Group()
+    for (const angle of [0, Math.PI]) {
+      const arrow = new Mesh(geometry, material)
+      arrow.rotation.z = angle
+      arrow.raycast = () => {}
+      rotor.add(arrow)
+    }
+    mount.add(rotor)
+    group.add(mount)
+    return { anchor, mount, rotor }
+  })
+
+  function update(readings, seconds) {
+    let active = false
+    for (const { anchor, mount, rotor } of markers) {
+      const state = readings.find(({ id }) => id === anchor.fan)
+      mount.visible = state?.running === true
+      if (!mount.visible) continue
+      active = true
+      mount.position.copy(anchor.object.localToWorld(anchor.local.clone()))
+      mount.quaternion.setFromUnitVectors(forward, anchor.normal.clone().transformDirection(anchor.object.matrixWorld))
+      rotor.rotation.z = seconds * (1 + state.speed * 5)
+    }
+    group.visible = active
+  }
+
+  return { group, update }
 }
 
 // Each identically triangulated fan is fused into the dark hardware. These
@@ -78,11 +129,14 @@ export function createCadFans(carriage) {
       rotor.mount.quaternion.setFromAxisAngle(rotor.normal, rotor.angle)
     }
   }
-  function setPlayback(dutySeconds, ratedRpm) {
+  function setPlayback(partDutySeconds, partRatedRpm, hotendDutySeconds = 0, hotendRatedRpm = null) {
     stop()
-    const turnsPerSecond = Number.isFinite(ratedRpm) && ratedRpm > 0 ? ratedRpm / 60 : illustrativeTurnsPerSecond
     for (const rotor of rotors) {
-      rotor.angle = rotor.fan === 'part_cooling' ? (turn * turnsPerSecond * dutySeconds) % turn : 0
+      const parts = rotor.fan === 'part_cooling'
+      const dutySeconds = parts ? partDutySeconds : hotendDutySeconds
+      const ratedRpm = parts ? partRatedRpm : hotendRatedRpm
+      const turnsPerSecond = Number.isFinite(ratedRpm) && ratedRpm > 0 ? ratedRpm / 60 : illustrativeTurnsPerSecond
+      rotor.angle = (turn * turnsPerSecond * dutySeconds) % turn
       rotor.mount.quaternion.setFromAxisAngle(rotor.normal, rotor.angle)
     }
   }

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { Group, Vector3 } from 'three'
+import { DoubleSide, Group, Vector3 } from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
-import { createCadFans } from '../src/lib/fanRotations.js'
+import { cadFanAnchors, createCadFans, createFanRotations } from '../src/lib/fanRotations.js'
 import { fanReadings } from '../src/lib/thermalOverlays.js'
 
 async function fanAssembly() {
@@ -95,6 +95,9 @@ test('rated fans use PWM times nominal RPM on the original rotors and during fil
   }
   fans.setPlayback(0.5 * elapsed, 13000)
   assert.ok(Math.abs(fans.rotors[2].angle - (elapsed * 6500 / 60 * turn) % turn) < 1e-12)
+  fans.setPlayback(0.5 * elapsed, 13000, elapsed, 13000)
+  assert.ok(Math.abs(fans.rotors[0].angle - (elapsed * 13000 / 60 * turn) % turn) < 1e-12)
+  assert.ok(Math.abs(fans.rotors[2].angle - (elapsed * 6500 / 60 * turn) % turn) < 1e-12)
   const channel = values => fanReadings({ hotend_cooling: values }, true)[0]
   assert.equal(channel({ speed: 0, rated_rpm: 13000 }).estimatedRpm, 0)
   assert.equal(channel({ rated_rpm: 13000 }).estimatedRpm, null)
@@ -102,4 +105,60 @@ test('rated fans use PWM times nominal RPM on the original rotors and during fil
     assert.equal(channel({ speed: 0.5, rated_rpm }).estimatedRpm, null)
   }
   assert.equal(fanReadings({ hotend_cooling: { speed: 1, rated_rpm: 13000 } }, false)[0].estimatedRpm, null)
+})
+
+test('blue fan arrows rotate only for running outputs and disappear for off or unknown output', () => {
+  const animation = createFanRotations(cadFanAnchors(new Group()))
+  const readings = fanReadings({ part_cooling: { speed: 0.65 }, hotend_cooling: { speed: 0 } }, true)
+  animation.update(readings, 0)
+  const visible = animation.group.children.filter((mount) => mount.visible)
+  assert.equal(visible.length, 2)
+  assert.ok(visible.every((mount) => mount.name.includes('part_cooling')))
+  animation.update(readings, 0.1)
+  assert.ok(visible.every((mount) => mount.children[0].rotation.z === 0.1 * (1 + 5 * 0.65)))
+  for (const mount of visible) {
+    const arrows = mount.children[0].children
+    assert.deepEqual(arrows.map(arrow => arrow.rotation.z), [0, Math.PI])
+    for (const arrow of arrows) {
+      assert.equal(arrow.material.color.getHexString(), '38bdf8')
+      assert.equal(arrow.material.opacity, 0.9)
+      assert.equal(arrow.material.depthWrite, false)
+      assert.equal(arrow.material.side, DoubleSide)
+      assert.equal(arrow.geometry.type, 'ShapeGeometry')
+      const points = arrow.geometry.attributes.position
+      for (let i = 0; i < points.count; i++) {
+        assert.ok(Math.hypot(points.getX(i), points.getY(i)) <= 10)
+        assert.equal(points.getZ(i), 0)
+      }
+    }
+  }
+  animation.update(fanReadings({}, false), 0.2)
+  assert.equal(animation.group.visible, false)
+  assert.ok(animation.group.children.every((mount) => !mount.visible))
+  animation.update(fanReadings({ part_cooling: { speed: 0 }, hotend_cooling: { speed: 0 } }, true), 0.3)
+  assert.equal(animation.group.visible, false)
+})
+
+test('fan markers remain centered in their measured face planes as the scaled CAD moves', () => {
+  const carriage = new Group()
+  carriage.scale.setScalar(1000)
+  carriage.rotation.y = Math.PI / 2
+  carriage.position.set(200, 700, 100)
+  const anchors = cadFanAnchors(carriage)
+  const animation = createFanRotations(anchors)
+  const readings = fanReadings({ hotend_cooling: { speed: 1, rpm: 13000 }, part_cooling: { speed: 1, rated_rpm: 13000 } }, true)
+  animation.update(readings, 0)
+  const before = animation.group.children.map((mount) => mount.position.clone())
+  carriage.position.x += 50
+  animation.update(readings, 0.1)
+  animation.group.children.forEach((mount, i) => {
+    const expectedCenter = carriage.localToWorld(anchors[i].local.clone())
+    const expectedNormal = anchors[i].normal.clone().transformDirection(carriage.matrixWorld)
+    const normal = new Vector3(0, 0, 1).applyQuaternion(mount.quaternion)
+    assert.ok(mount.position.distanceTo(expectedCenter) < 1e-8)
+    assert.ok(normal.distanceTo(expectedNormal) < 1e-8)
+    assert.ok(Math.abs(mount.position.x - before[i].x - 50) < 1e-8)
+    assert.equal(mount.children[0].scale.x, 1)
+    assert.equal(mount.children[0].rotation.z, 0.1 * 6)
+  })
 })

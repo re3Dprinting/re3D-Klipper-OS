@@ -13,7 +13,7 @@
       </div>
     </header>
     <div class="content">
-      <div v-if="showSettings" class="settings"><label><input type="checkbox" v-model="renderEnabled"/> Enable browser 3D rendering</label><label v-if="!program && !localCad && !cadUrl"><input type="checkbox" v-model="trailEnabled"/> Show recent motion trail</label><span v-if="sourceDemo && !program">Motion samples: 5 Hz in mock mode</span><button v-if="localCad" class="outline-btn" @click="useConfiguredModel">{{ cadUrl ? 'Restore configured printer model' : 'Close printer model' }}</button></div>
+      <div v-if="showSettings" class="settings"><label><input type="checkbox" v-model="renderEnabled"/> Enable browser 3D rendering</label><label><input type="checkbox" :checked="animateFans ?? !reduceFanMotion" @change="animateFans = $event.target.checked"/> Animate fans</label><label v-if="!program && !localCad && !cadUrl"><input type="checkbox" v-model="trailEnabled"/> Show recent motion trail</label><span v-if="sourceDemo && !program">Motion samples: 5 Hz in mock mode</span><button v-if="localCad" class="outline-btn" @click="useConfiguredModel">{{ cadUrl ? 'Restore configured printer model' : 'Close printer model' }}</button></div>
       <div v-if="loadingFile || fileError" class="file-notice" :role="fileError ? 'alert' : 'status'">
         <span>{{ fileError || `Reading ${loadingFile}…` }}</span>
         <button v-if="loadingFile" class="outline-btn" @click="cancelRead">Cancel</button>
@@ -38,6 +38,7 @@
             :enabled="renderEnabled" :show-trail="!program && trailEnabled"
             :heaters="program ? emptyReadings : state.heaters" :active-extruder="program ? null : state.motion.active_extruder"
             :fans="program ? emptyReadings : state.fans" :part-fan-rated-rpm="playbackProfile?.partFanRatedRpm"
+            :hotend-fan-rated-rpm="playbackProfile?.hotendFanRatedRpm" :animate-fans="animateFans"
             :motors="program ? emptyReadings : state.motion.motors"
             :drive-sample="driveSample" :drive-mm-per-rev="playbackProfile?.drivePitches ?? liveDrivePitches"
             :telemetry-available="!program && streaming"
@@ -226,7 +227,8 @@ async function openGcode(event) {
   loadingFile.value = file.name
   const { machine, motion } = state.value
   const profile = playbackProfile.value ?? { machine, minimum: motion.axis_minimum, maximum: motion.axis_maximum,
-    drivePitches: liveDrivePitches.value, partFanRatedRpm: state.value.fans?.part_cooling?.rated_rpm }
+    drivePitches: liveDrivePitches.value, partFanRatedRpm: state.value.fans?.part_cooling?.rated_rpm,
+    hotendFanRatedRpm: state.value.fans?.hotend_cooling?.rated_rpm }
   const request = new AbortController()
   localRead = request
   try {
@@ -296,6 +298,10 @@ function clock(seconds) {
   return minutes < 60 ? `${minutes}:${sec}` : `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}:${sec}`
 }
 const status=ref('connecting'),showSettings=ref(false),renderEnabled=ref(true),trailEnabled=ref(true)
+const animateFans = ref(null)
+const fanMotionPreference = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')
+const reduceFanMotion = ref(fanMotionPreference?.matches ?? false)
+function updateFanMotionPreference(event) { reduceFanMotion.value = event.matches }
 const streaming = computed(() => ['demo', 'live'].includes(status.value))
 watch([state, status, program], () => {
   const now = performance.now()
@@ -333,7 +339,7 @@ watch([state, status, program, loadingFile], () => {
   if (program.value || loadingFile.value || status.value !== 'live') liveTracker.clear()
   else liveTracker.update(gateway, state.value)
 })
-const fanStates = computed(() => fanReadings(state.value.fans, streaming.value))
+const fanStates = computed(() => fanReadings(state.value.fans, streaming.value, state.value.heaters))
 const connectionLabel = computed(() => status.value === 'demo' ? 'SIMULATED DATA'
   : status.value !== 'live' ? status.value.toUpperCase()
     : state.value.source === 'simulated-moonraker' ? 'SIMULATED MOONRAKER' : 'LIVE TELEMETRY')
@@ -377,11 +383,13 @@ const thermals = computed(() => [
 ])
 let disconnect=null
 onMounted(() => {
+  fanMotionPreference?.addEventListener('change', updateFanMotionPreference)
   const source = gateway ? new GatewayTelemetry(gateway) : new MockTelemetry()
   disconnect = source.connect((packet) => { receivedAt = performance.now(); state.value = packet }, (s) => status.value = s)
   document.addEventListener('visibilitychange', pauseInBackground)
 })
 onBeforeUnmount(() => {
+  fanMotionPreference?.removeEventListener('change', updateFanMotionPreference)
   document.removeEventListener('visibilitychange', pauseInBackground)
   pause()
   cancelRead()

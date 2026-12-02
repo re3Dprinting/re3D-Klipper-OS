@@ -37,21 +37,40 @@ export function thermalReadings(heaters, activeExtruder, available) {
   })
 }
 
-export function fanReadings(fans, available) {
+// Older gateways may report an empty heater-fan alias. Their two hotend
+// readings still describe the stock GB4 shared front-fan control.
+function frontFanDuty(heaters) {
+  const nozzles = [heaters?.nozzle, heaters?.nozzle_right]
+  if (nozzles.some(h => (Number.isFinite(h?.target) && h.target > 0) ||
+      (Number.isFinite(h?.actual) && h.actual > 50))) return 1
+  return nozzles.every(h => h?.target === 0 && Number.isFinite(h.actual) && h.actual <= 50) ? 0 : null
+}
+
+export function fanReadings(fans, available, heaters) {
   return [
     { id: 'hotend_cooling', label: 'Hotend cooling' },
     { id: 'part_cooling', label: 'Part cooling' },
   ].map((fan) => {
     const channel = fans?.[fan.id]
     const value = channel?.speed
-    const speed = available && Number.isFinite(value) && value >= 0 && value <= 1 ? value : null
+    let speed = available && Number.isFinite(value) && value >= 0 && value <= 1 ? value : null
     const tach = channel?.rpm
-    const rpm = available && Number.isFinite(tach) && tach >= 0 ? tach : null
+    let rpm = available && Number.isFinite(tach) && tach >= 0 ? tach : null
+    let fromHeaters = channel?.speed_source === 'heater_rule'
+    if (available && fan.id === 'hotend_cooling' && !channel?.speed_source) {
+      const duty = frontFanDuty(heaters)
+      const oldAliasConflict = channel?.source === 'heater_fan heatbreak_fan' && speed !== null && speed !== duty
+      if (duty !== null && (speed === null || oldAliasConflict)) {
+        speed = duty
+        if (oldAliasConflict) rpm = null
+        fromHeaters = true
+      }
+    }
     const rated = channel?.rated_rpm
     const estimatedRpm = rpm === null && speed !== null && Number.isFinite(rated) && rated > 0 ? speed * rated : null
     const shaftRpm = rpm ?? estimatedRpm
     const output = speed === null ? 'Unknown' : speed === 0 ? 'Off' : `${Math.max(1, Math.round(speed * 100))}%`
-    const pwm = speed === null ? '' : `${Math.round(speed * 100)}% PWM`
+    const pwm = speed === null ? '' : `${Math.round(speed * 100)}% ${fromHeaters ? '(hotend control)' : 'PWM'}`
     let detail = pwm ? `${pwm} · RPM unavailable` : 'Unavailable'
     let display = output
     if (shaftRpm !== null) {
