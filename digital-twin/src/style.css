@@ -106,6 +106,7 @@ p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
 .scene-root canvas { display: block; }
 .scene-label { position: absolute; z-index: 1; font-size: 10px; letter-spacing: .1em; color: var(--muted); font-weight: 600; pointer-events: none; }
 .scene-label .muted { color: var(--dim); }
+.scene-frame-rate { margin-left: .7rem; font-variant-numeric: tabular-nums; letter-spacing: .04em; }
 .top-left { left: 20px; top: 19px; }
 .top-right { right: 19px; top: 19px; color: var(--dim); }
 .bottom-left { left: 19px; bottom: 20px; background: var(--surface-1); border: 1px solid var(--border); padding: 10px 12px; border-radius: var(--radius-xs); letter-spacing: .1px; }

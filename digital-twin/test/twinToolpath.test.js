@@ -59,3 +59,53 @@ test('coordinates stay on the moving CAD bed and meet the selected nozzle in wor
       new THREE.Vector3(origin.x, tip.y - point.z, origin.z))
   }
 })
+
+test('large prints retain exact segments at a distance, dimensional beads up close, and a full-detail active tip', () => {
+  const moves = Array.from({ length: 32770 }, (_, i) => ({
+    start: { x: i % 20, y: 12, z: 0.2 }, end: { x: i % 20 + 1, y: 12, z: 0.2 },
+    extruding: true, tool: i % 2, height: 0.2, width: 0.4,
+  }))
+  const path = createPrintToolpath({ moves })
+  const camera = new THREE.PerspectiveCamera(38, 1, 1, 5000)
+  const detail = path.group.children.filter(mesh => mesh.isInstancedMesh)
+  const tip = detail.pop()
+  const lines = path.group.children.filter(mesh => mesh.isLineSegments)
+  const count = () => detail.reduce((total, mesh) => total + (mesh.visible ? mesh.count : 0), 0)
+    + lines.reduce((total, mesh) => total + (mesh.visible ? mesh.geometry.drawRange.count / 2 : 0), 0)
+  const setDistance = distance => {
+    camera.position.set(10, 0.1, -12 + distance)
+    camera.lookAt(10, 0.1, -12)
+    camera.updateMatrixWorld()
+    path.updateView(camera, 600)
+  }
+
+  path.reveal({ moveIndex: 17000, progress: 0.5 })
+  setDistance(2000)
+  assert.equal(count(), 17000)
+  assert.ok(lines[0].visible && !detail[0].visible)
+  assert.ok(!lines[4].visible && detail[4].visible)
+  assert.ok(tip.visible)
+  const attributes = lines[0].geometry.attributes
+  assert.deepEqual(Array.from(attributes.position.array.slice(0, 6)).map(v => +v.toFixed(2)), [0, 0.1, -12, 1, 0.1, -12])
+  assert.equal(attributes.color.getX(0), attributes.color.getX(1))
+  assert.notEqual(attributes.color.getX(1), attributes.color.getX(2))
+  assert.ok(Math.abs(attributes.color.getX(2) - detail[0].instanceColor.getX(1)) <= 1 / 255)
+  assert.ok(detail[0].boundingSphere.containsPoint(new THREE.Vector3(20.2, 0.1, -12)))
+
+  const version = tip.instanceMatrix.version
+  path.reveal({ moveIndex: 17000, progress: 0.5 })
+  assert.equal(tip.instanceMatrix.version, version)
+  setDistance(60)
+  assert.equal(count(), 17000)
+  assert.ok(detail[0].visible && lines.every(mesh => !mesh.visible))
+
+  path.reveal({ moveIndex: 4096, progress: 0 })
+  setDistance(2000)
+  assert.equal(count(), 4096)
+  assert.ok(lines[0].visible && lines.slice(1).every(mesh => !mesh.visible))
+  assert.ok(detail.every(mesh => !mesh.visible) && !tip.visible)
+  path.reveal({ moveIndex: 0, progress: 0.25 })
+  assert.equal(count(), 0)
+  assert.ok(tip.visible)
+  path.dispose()
+})

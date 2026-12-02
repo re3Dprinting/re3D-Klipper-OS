@@ -30,7 +30,7 @@
           <TwinScene v-if="localCad || cadUrl || (!program && !sourceDemo && state.machine.model === 'GB4' && hasPose)"
             :key="localCad ? localCadRevision : (cadUrl || `${sceneMachine.volume.x}/${sceneMachine.volume.y}/${sceneMachine.volume.z}`)"
             :program="program" :simulation-time="playhead"
-            :live-job="!program && status === 'live' && realPrintActive"
+            :live-job="!program && status === 'live' && realPrintActive" :live-state="state.job.state"
             :live-program="program ? null : liveView.program" :live-sample="program ? null : liveView.sample"
             :live-position="program ? null : livePosition"
             :position="program ? sample?.position : state.motion.position" :volume="sceneMachine.volume" :model-name="sceneMachine.name"

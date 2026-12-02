@@ -49,6 +49,8 @@ This opens a read-only viewer on the local computer at `http://127.0.0.1:4173/?g
 
 The dashboard opens the running print automatically, including when you join midway. It downloads the active file from Moonraker and uses Klipper's file byte position, homing state, active extruder and recent nozzle coordinates to show progress on the original GB4 bed. The path is an estimate of commanded extrusion. Queued motion, firmware macros, and physical extrusion can differ from the file. A pause holds the deposited path. Reconnecting rechecks the current job. Loading a local G-code file switches to offline simulation; **Return to telemetry** resumes the live view.
 
+During live motion, the viewer buffers about 0.4 seconds of telemetry and draws intermediate nozzle and bed positions at the display refresh rate. The path follows the confirmed G-code through corners and holds at the newest known position if updates stop. The FPS counter shows the local rendering rate during animation. The viewer targets 60 FPS or higher and can reduce drawing-buffer resolution under sustained load.
+
 For a gateway that requires a Moonraker API key, set `RE3D_MOONRAKER_API_KEY` in the local gateway environment. Each client fetches only the active print. The viewer and gateway listen on loopback.
 
 ## Telemetry gateway demo

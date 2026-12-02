@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseGcode } from '../src/lib/gcodePlayback.js'
+import { parseGcode, samplePlayback } from '../src/lib/gcodePlayback.js'
+import { createCadMotionBuffer } from '../src/lib/cadMotion.js'
 import { sampleLivePrint } from '../src/lib/livePrintProgress.js'
 
 const bytes = text => new TextEncoder().encode(text).length
@@ -60,4 +61,20 @@ test('uses the active tool to distinguish overlapping segments and byte estimate
   assert.equal(at(p, p.sourceByteLength, null).time, p.duration)
   assert.equal(at(p, p.sourceByteLength, null).source, 'file')
   assert.equal(at(p, null), null)
+})
+
+test('between two confirmed samples progress follows the print corner and reversing travel', () => {
+  const p = parseGcode('M83\nG1 X10 F600 E1\nG1 Y10 E1\nG1 X0 E1\nG0 Y0\n')
+  const start = { x: 0, y: 0, z: 0 }
+  const buffer = createCadMotionBuffer(start, 0)
+  buffer.reset(start, 0, undefined, 0, true)
+  buffer.push(start, 200, undefined, 4, true)
+  const corner = samplePlayback(p, buffer.sample(450).pathTime)
+  const halfway = samplePlayback(p, buffer.sample(500).pathTime)
+  const travel = samplePlayback(p, buffer.sample(575).pathTime)
+  assert.deepEqual(corner.position, { x: 10, y: 0, z: 0 })
+  assert.deepEqual(halfway.position, { x: 10, y: 10, z: 0 })
+  assert.deepEqual(travel.position, { x: 0, y: 5, z: 0 })
+  assert.equal(p.moves[travel.moveIndex].extruding, false)
+  assert.equal(buffer.sample(2500).pathTime, 4)
 })

@@ -88,6 +88,12 @@ export function createLivePrintTracker({ loadFile = readActiveGcode, parseFile, 
     const progress = sample(program, {
       state: job.state, filePosition: job.file_position, position: measuredPrintPosition(packet), tool,
     }, view.sample)
+    // Position and time are fixed by the move and fraction within this program.
+    // Heater updates and gateway heartbeats must not wake the 3D path renderer.
+    const last = view.sample
+    if (view.program === program && (last === progress || (last && progress
+      && last.moveIndex === progress.moveIndex && last.progress === progress.progress
+      && last.filePosition === progress.filePosition && last.source === progress.source))) return
     publish({ status: 'ready', program, sample: progress, error: '' })
   }
   async function load() {

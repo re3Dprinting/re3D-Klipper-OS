@@ -93,3 +93,29 @@ test('only fresh, homed, connected motion-report coordinates refine the print pa
   }
   assert.equal(measuredPrintPosition({ ...snapshot, connection: { moonraker: 'disconnected' } }), null)
 })
+
+test('identical printer progress is published once across unrelated telemetry updates', async () => {
+  const views = []
+  const tracker = createLivePrintTracker({
+    loadFile: async () => new Blob(), parseFile: async () => ({ moves: [] }),
+    sample: (_, state) => ({ moveIndex: 0, progress: state.position.x / 10, filePosition: state.filePosition, source: 'position' }),
+    onChange: view => views.push(view),
+  })
+  const initial = packet('active')
+  tracker.update(gateway, initial)
+  await nextTurn()
+  const first = views.at(-1)
+  for (let i = 0; i < 10; i++) {
+    tracker.update(gateway, { ...packet('active'), heaters: { nozzle: { actual: 200 + i } } })
+  }
+  assert.equal(views.length, 2) // loading, then the first actual position
+  assert.equal(views.at(-1), first)
+  const next = packet('active')
+  next.motion.print_position.x = 9
+  tracker.update(gateway, next)
+  assert.equal(views.at(-1).sample.progress, 0.9)
+  next.job.file_position++
+  tracker.update(gateway, next)
+  assert.equal(views.at(-1).sample.filePosition, 19)
+  assert.equal(views.length, 4)
+})
