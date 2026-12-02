@@ -14,7 +14,15 @@ npm ci
 npm run dev
 ```
 
-Open the local Vite URL shown in your terminal on your development computer, not on the printer touchscreen. The app animates an illustrative Gigabot 4 with clearly labeled simulated data. The model omits the upper hood, rear electrical box, and Z guide rails, but keeps both Z leadscrews. Drag to orbit, scroll to zoom, or use the ISO, FRONT, and TOP presets. Toggle PANELS to hide the translucent lower panels.
+Open the local Vite URL shown in your terminal on your development computer. The dashboard opens the original Gigabot 4 Regular CAD. Choose **Open printer model** to view a different local Gigabot GLB. The demo dashboard labels its simulated data. Drag to orbit, scroll to zoom, or use the ISO, FRONT, and TOP presets.
+
+## Simulate a G-code file
+
+Choose **Open G-code** and select a plain-text print file. Playback uses the same GB4 CAD as the dashboard or the local GLB you chose with **Open printer model**. The model stays selected when you open another print or return to telemetry. **Play** becomes available when the model provides a moving carriage, both nozzle tips, and the build surface. If the scene reports a missing part, choose the complete FFF export.
+
+Press **Play** to watch the active nozzle follow travel and extrusion moves. The bed lowers with Z and carries the deposited paths. Drag the time slider to inspect a move, change the playback speed, or choose the **PRINT** camera to frame the part. G-code and local CAD are read in the browser.
+
+Playback uses the file's printer coordinates in millimeters. T0 and T1 select the left and right nozzles. The player understands linear moves, XY arcs, positioning and extrusion modes, retractions, and timed dwells. Heating waits, firmware macros, acceleration, and machine-specific tool-change sequences are outside the simulation. The clock estimates commanded motion time. The player never sends the imported file or its commands to the printer.
 
 ## Production build
 
@@ -24,6 +32,36 @@ npm test
 ```
 
 The `dist/` folder contains static web assets. Browser performs all WebGL rendering; serving files still costs Pi disk/network/CPU, but not Pi GPU rendering.
+
+## Watch a real print
+
+Run the viewer on a computer that can reach the printer's Moonraker WebSocket. From `digital-twin`, build the frontend once and install the Python gateway requirements. Use Python 3.11 or later. Substitute your printer hostname or IP for `PRINTER_HOST`.
+
+```powershell
+npm ci
+npm run build
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r .\gateway\requirements.txt
+.\.venv\Scripts\python.exe -m gateway.watch --moonraker ws://PRINTER_HOST:7125/websocket --port 8766
+```
+
+This opens a read-only viewer on the local computer at `http://127.0.0.1:4173/?gateway_port=8766`. Build without `VITE_TELEMETRY_WS_URL` to use the launcher's port. If the updated `gateway.telemetry` process is already running on that port, use `python -m gateway.watch --existing-gateway --port 8766` with the same environment. Closing the launcher stops the local viewer. A packaged standalone viewer can also be served with `--viewer path/to/DigitalTwin.html`.
+
+The dashboard opens the running print automatically, including when you join midway. It downloads the active file from Moonraker and uses Klipper's file byte position, homing state, active extruder and recent nozzle coordinates to show progress on the original GB4 bed. The path is an estimate of commanded extrusion. Queued motion, firmware macros, and physical extrusion can differ from the file. A pause holds the deposited path. Reconnecting rechecks the current job. Loading a local G-code file switches to offline simulation; **Return to telemetry** resumes the live view.
+
+During live motion, the viewer buffers about 0.4 seconds of telemetry and draws intermediate nozzle and bed positions at the display refresh rate. The path follows the confirmed G-code through corners and holds at the newest known position if updates stop. The FPS counter shows the local rendering rate during animation. The viewer targets 60 FPS or higher and can reduce drawing-buffer resolution under sustained load.
+
+For a gateway that requires a Moonraker API key, set `RE3D_MOONRAKER_API_KEY` in the local gateway environment. Each client fetches only the active print. The viewer and gateway listen on loopback.
+
+### Watch the toolhead
+
+Select **TOOLHEAD** to follow the carriage and see the four original fan rotors and the two filament drive gears. The two front fans share the hotend cooling output. When that output is unavailable, the viewer turns both on at full duty while either nozzle has a positive heating target or either nozzle is above 50 °C. With both targets zero and both nozzles at or below 50 °C they turn off. The two outrigger fans follow the independent part-cooling output. The original blue direction arrows identify running fans at a readable speed while the CAD blades follow shaft speed. **View settings → Animate fans** overrides the system motion preference for the fans. With tachometer feedback, each pair turns at its reported RPM. For fans without tachometers, pass `--fan-rated-rpm HOTEND PART` to the launcher or telemetry gateway to supply each channel's full-speed rating. The viewer multiplies the rating by the commanded output and labels the result as estimated RPM. Actual speed at intermediate PWM settings depends on the fan. Without a rating the viewer illustrates the commanded percentage.
+
+For the Xinyujie XYJ24B3010H marked DC 24 V, 0.08 A, use `--fan-rated-rpm 13000 13000` when that model is installed on both channels. The model number is visible in the [re:3D installation photo](https://re3d.zendesk.com/hc/article_attachments/360078585632) and the rated speed appears in [Xinyujie's model table](https://szdcfan.en.made-in-china.com/product/ivTQBAUOCIWj/China-Double-Ball-Bearing-3-Years-Warranty-PBT-Material-30X30X10mm-DC-Mini-Cooling-Fan.html).
+
+During a live print, the selected drive feeds or retracts at Klipper's signed filament speed. The other drive holds its angle. The viewer derives gear RPM using the active extruder's filament travel per output revolution. For an extruder with a configured Klipper `gear_ratio`, the reported `rotation_distance` already specifies travel per output revolution. For a gearbox whose reduction is folded into `rotation_distance`, pass `--drive-gear-ratio LEFT RIGHT` to the gateway or launcher, substituting each physical motor-to-hob reduction. Without calibrated output travel the viewer uses an estimate from the original GB4 hob and stock 2.85 mm filament geometry.
+
+Offline playback follows the file's signed E moves for each tool. The part fans follow primary-fan `M106` and `M107` commands and the time slider. Offline front-fan playback uses the two nozzle targets and explicit temperature waits. After a hot nozzle is switched off, a file without temperature readings cannot show when it physically crosses 50 °C. The preview holds the front fans on until a cooling wait gives that evidence. Live mode uses printer telemetry.
 
 ## Telemetry gateway demo
 
@@ -55,8 +93,8 @@ Use `--moonraker ws://127.0.0.1:7125/websocket` instead of `--demo` when running
 **Development only:** The gateway binds to loopback and accepts the default loopback Vite origins (ports 5173 and 4173). The WebSocket does not authenticate local clients; do not expose it directly to the LAN. Before production, add authenticated TLS access and validate the plausible position range, machine coordinate origin, and resource overhead on hardware. Vite environment variables are bundled into frontend code; never place secrets in them.
 
 ## Scope/limitations
-- The model is based on the [Configurator's Gigabot 4 photo](../src/modules/fullpageos/filesystem/opt/mconfig/www/img/gigabot-4.png), not measured CAD. The mock travel is illustrative, not a Klipper configuration.
-- The [dual extruder](https://re3d.org/wp-content/uploads/2023/01/re3D-Gigabot-3D-Printer-Metal-Body-Extruder.jpg) and [moving gantry cable carrier](https://re3d.org/wp-content/uploads/2023/01/re3D-Gigabot-3D-Printer-Cable-Carrier.jpg) follow re:3D's launch photos. The model shows exposed hotends with E3D-style finned heatsinks, omits the fans and optional center probe, and uses the left nozzle as the mock position reference.
+- The illustrative telemetry model, available when the CAD URL is explicitly empty, is based on the [Configurator's Gigabot 4 photo](../src/modules/fullpageos/filesystem/opt/mconfig/www/img/gigabot-4.png), not measured CAD. The mock travel is illustrative, not a Klipper configuration.
+- In the illustrative telemetry model, the [dual extruder](https://re3d.org/wp-content/uploads/2023/01/re3D-Gigabot-3D-Printer-Metal-Body-Extruder.jpg) and [moving gantry cable carrier](https://re3d.org/wp-content/uploads/2023/01/re3D-Gigabot-3D-Printer-Cable-Carrier.jpg) follow re:3D's launch photos. The model shows exposed hotends with E3D-style finned heatsinks, omits the fans and optional center probe, and uses the left nozzle as the mock position reference.
 - The prototype assumes X moves the carriage, +Y moves the bridge away from the front, and +Z lowers the bed beneath the nozzle. Mechanical travel, direction, and origin still need to be verified on a real machine.
 - The optional motion trail shows recent sampled positions relative to the moving bed. It is not a G-code preview, an extrusion record, or precision machine feedback.
 - The navigation sidebar's other pages are illustrative and not implemented.
@@ -82,7 +120,7 @@ python -m venv .venv
 
 Pass `--gb4-nameplate "$HOME\Downloads\[12540] Name Plate Gigabot 4 [Machined].step"` to replace the GB3+ plate with the actual machined GB4 part. The exporter aligns the four mounting holes and keeps the black plate finish with exposed aluminum lettering. Without this option, the shared base retains its original GB3+ plate.
 
-The tracked GB4 Regular CAD is at `public/cad/gigabot-4-regular.glb`. To regenerate it, export with `--gb4-nameplate` and `--include-fff-toolhead` to a new filename, then replace the tracked model after validating it. Set `VITE_GB4_CAD_URL=/cad/gigabot-4-regular.glb` in `.env.local` and restart Vite. With no configured model, the dashboard uses the illustrative scene. **Open local GLB** still opens a separate manual preview.
+The dashboard loads the tracked GB4 Regular CAD from `public/cad/gigabot-4-regular.glb` for telemetry and G-code playback. To regenerate the model, export with `--gb4-nameplate` and `--include-fff-toolhead` to a new filename and validate the export before replacing the tracked file. Set `VITE_GB4_CAD_URL` in `.env.local` and restart Vite to use a different same-origin model.
 
 The configured GB4 defaults to **Follow telemetry**. The simulator scales homed XYZ across the preview travel. For a physical GB4, set `VITE_GB4_APPROXIMATE_LIVE=true` and restart Vite to opt in. X/Y are scaled from Klipper's reported limits. Z sets the displayed nozzle-to-bed gap in millimeters, with negative Z shown at contact rather than through the bed. The CAD's bottommost carriage geometry must be the nozzle tips for this to work. This is approximate, not machine-calibrated. If homing, current telemetry, valid travel limits, or the CAD reference gap are unavailable, or a position is out of range, the model holds its last pose. Turn off **Follow telemetry** to access the manual sliders. Nothing sends printer commands.
 
@@ -107,7 +145,7 @@ For attended **two-point commissioning**, set `"commissioning": true` in the loc
 
 For a separate preview with the GB3 filament toolhead, choose a different output filename and add `--include-fff-toolhead`. This restores the STEP's extruders, fans, covers, and right hotend without duplicating the carriage. The preview mirrors the right hotend geometry to represent the left hotend missing from the source STEP.
 
-In the dashboard's **Machine visualization** panel, choose **Open GB3 GLB** and select the exported file. It stays in your browser and is not uploaded or bundled with the app. **Return to twin** restores the illustrative GB4 visualization.
+Choose **Open printer model** to select the exported GLB. A local model supports manual inspection and compatible G-code playback. Use **View settings** to close it or restore the configured printer model.
 
 New exports include a `Carriage` node under `Gantry` and enable **Manual CAD motion**: positive X moves the carriage right, positive Y moves the gantry rearward, and positive Z lowers the bed. The sliders are offsets from the imported pose (X −250 to +320 mm, Y −250 to +340 mm, Z 0 to +300 mm), not calibrated travel limits. At the rear Y limit, the modeled nozzles reach the back edge of the build surface. **Reset pose** restores the imported positions. Exports with individually grouped chain links animate the X, Y, and Z chains. The X and Y return loops roll along the straight runs as the anchors move; the differently routed Z chain flexes. Belts remain static. Older GLBs without link groups keep their original rigid chains, and GLBs without a `Carriage` node remain static. The controls neither consume telemetry nor send printer commands.
 

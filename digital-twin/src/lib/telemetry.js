@@ -1,9 +1,13 @@
+import { DRIVE_SAMPLE_HOLD_MS, extruderDriveReading } from './extruderDrive.js'
+
 /**
  * Adapter contract for the dashboard.
  * Sample (versioned) normalized state:
  * {type:'telemetry', version:1, timestamp: ISO, machine:{id,name,model,volume:{x,y,z}},
- *  motion:{position:{x,y,z},homed_axes:'xyz',speed_mm_s,extruding},
- *  heaters:{nozzle:{actual,target},bed:{actual,target}},fans:{part_cooling:{speed},hotend_cooling:{speed}},
+ *  motion:{position:{x,y,z},homed_axes:'xyz',speed_mm_s,extruding,active_extruder,extruder_velocity_mm_s,
+ *    extruder_sample_time_ms,extruder_sample_age_ms,extruder_position_mm,extruder_position_time_ms,
+ *    extruder_position_age_ms,extruder_drives},
+ *  heaters:{nozzle:{actual,target},bed:{actual,target}},fans:{part_cooling:{speed,rpm},hotend_cooling:{speed,rpm}},
  *  job:{state,file,progress,elapsed_s,remaining_s,layer,total_layers},
  *  system:{cpu_pct,ram_pct,pi_temp_c},connection:{moonraker:'connected',mcu:'ready'}}
  */
@@ -56,6 +60,14 @@ export class MockTelemetry {
  * Pass a same-origin, authenticated, access-controlled gateway URL; don't expose API keys in frontend.
  * Reconnect uses an exponential backoff and the API never queues unlimited messages.
  */
+export function localViewerGateway(location) {
+  if (location?.protocol !== 'http:' || location.port !== '4173'
+      || !['127.0.0.1', 'localhost'].includes(location.hostname)) return null
+  const port = new URLSearchParams(location.search).get('gateway_port')
+  if (!port || !/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) return null
+  return `ws://127.0.0.1:${port}/telemetry`
+}
+
 export class GatewayTelemetry {
   constructor(url){this.url=url}
   connect(onState,onStatus){
@@ -108,6 +120,48 @@ function validSnapshot(data) {
 }
 export const formatDuration = (secs) => Number.isFinite(secs)
   ? `${Math.floor(secs/3600)}h ${String(Math.floor(secs%3600/60)).padStart(2,'0')}m` : '—'
+
+const extruderNames = ['extruder', 'extruder1']
+
+export function drivePitches(packet) {
+  return extruderNames.map(tool => extruderDriveReading(packet.motion?.extruder_drives?.[tool], null,
+    packet.machine?.model === 'GB4').mmPerRev)
+}
+
+function driveSample(packet, receivedAt, now, afterTime) {
+  const { motion } = packet
+  if (!extruderNames.includes(motion?.active_extruder)) return null
+  const { active_extruder: tool, extruder_velocity_mm_s: velocityMmS,
+    extruder_sample_age_ms: ageMs, extruder_sample_time_ms: timeMs } = motion
+  if (![velocityMmS, ageMs, timeMs, receivedAt, now].every(Number.isFinite) || ageMs < 0 || timeMs < 0
+      || timeMs <= afterTime || now < receivedAt || ageMs + now - receivedAt >= DRIVE_SAMPLE_HOLD_MS) return null
+  const reading = extruderDriveReading(motion.extruder_drives?.[tool], velocityMmS, packet.machine?.model === 'GB4')
+  const { extruder_position_mm: position, extruder_position_time_ms: positionTime,
+    extruder_position_age_ms: positionAge } = motion
+  const freshPosition = [position, positionTime, positionAge].every(Number.isFinite) && positionAge >= 0
+    && positionTime >= 0 && positionTime > afterTime && positionAge + now - receivedAt < DRIVE_SAMPLE_HOLD_MS
+  return { ...reading, tool, ageMs, timeMs, receivedAt, positionMm: freshPosition ? position : null,
+    positionTimeMs: freshPosition ? positionTime : null, positionAgeMs: freshPosition ? positionAge : null }
+}
+
+export function createLiveDriveReader() {
+  let previous = null, lastTime = -Infinity, afterTime = -Infinity
+  return (packet, receivedAt, now) => {
+    if (packet?.source !== 'moonraker' || packet.connection?.moonraker !== 'connected' || packet.connection.klipper !== 'ready') {
+      previous = null
+      lastTime = afterTime = -Infinity
+      return null
+    }
+    // A heater update can repeat a feed reading sampled before a pause, job
+    // change or tool swap. A newer E sample can describe manual feed in any state.
+    if (previous && (previous.job?.id !== packet.job?.id || previous.job?.state !== packet.job?.state
+        || previous.motion?.active_extruder !== packet.motion?.active_extruder)) afterTime = lastTime
+    previous = packet
+    const time = packet.motion?.extruder_sample_time_ms
+    if (Number.isFinite(time)) lastTime = Math.max(lastTime, time)
+    return driveSample(packet, receivedAt, now, afterTime)
+  }
+}
 
 export async function requestPrinterAction(gateway, path, payload, timeout, failureMessage) {
   const url = new URL(gateway, location.href)

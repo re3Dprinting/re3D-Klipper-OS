@@ -3,6 +3,31 @@ import assert from 'node:assert/strict'
 import { BoxGeometry, Group, Mesh, PerspectiveCamera, Raycaster, Vector3 } from 'three'
 import { cadHotendAnchors, fanReadings, hoveredThermalPart, layoutThermalCallouts, thermalReadings } from '../src/lib/thermalOverlays.js'
 
+test('the shared front fans can use either hotend even with an empty gateway fan alias', () => {
+  const channels = {
+    hotend_cooling: { speed: null, rpm: null, rated_rpm: 13000, source: 'heater_fan heatbreak_fan' },
+    part_cooling: { speed: 0 },
+  }
+  const heaters = { nozzle: { actual: 265.11, target: 265 }, nozzle_right: { actual: 71.55, target: 0 } }
+  const [front, parts] = fanReadings(channels, true, heaters)
+  assert.equal(front.estimatedRpm, 13000)
+  assert.match(front.detail, /hotend control/)
+  assert.equal(parts.running, false)
+  heaters.nozzle = { actual: 24, target: 0 }
+  assert.equal(fanReadings(channels, true, heaters)[0].speed, 1)
+  heaters.nozzle_right.actual = 50
+  channels.part_cooling.speed = 0.4
+  assert.deepEqual(fanReadings(channels, true, heaters).map(f => f.speed), [0, 0.4])
+  heaters.nozzle_right.target = 210
+  assert.equal(fanReadings(channels, true, heaters)[0].speed, 1)
+  assert.equal(fanReadings(channels, false, heaters)[0].speed, null)
+  assert.equal(fanReadings(channels, true, { nozzle: heaters.nozzle })[0].speed, null)
+  channels.hotend_cooling.rpm = 0
+  const stalled = fanReadings(channels, true, heaters)[0]
+  assert.equal(stalled.speed, 1)
+  assert.equal(stalled.running, false)
+})
+
 test('thermal callouts identify the selected tool without inferring it from temperature', () => {
   const heaters = { nozzle: { actual: 220, target: 220 }, nozzle_right: { actual: 28, target: 0 }, bed: { actual: 60, target: 65 } }
   const readings = thermalReadings(heaters, 'extruder1', true)

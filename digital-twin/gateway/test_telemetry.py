@@ -188,10 +188,10 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
                 async with connect(endpoint, origin=ORIGIN) as first, connect(endpoint, origin=ORIGIN) as second:
                     ready = lambda packet: packet["connection"]["klipper"] == "ready"
                     one, two = await asyncio.gather(until(first, ready), until(second, ready))
-                    self.assertEqual({**one["motion"], "sample_age_ms": None},
-                                     {**two["motion"], "sample_age_ms": None})
-                    self.assertGreaterEqual(one["motion"]["sample_age_ms"], 0)
-                    self.assertGreaterEqual(two["motion"]["sample_age_ms"], 0)
+                    for age in ("sample_age_ms", "extruder_sample_age_ms", "extruder_position_age_ms"):
+                        self.assertGreaterEqual(one["motion"].pop(age), 0)
+                        self.assertGreaterEqual(two["motion"].pop(age), 0)
+                    self.assertEqual(one["motion"], two["motion"])
                     self.assertEqual(one["source"], "simulated-moonraker")
                     self.assertEqual(one["fans"]["part_cooling"]["speed"], 0.65)
                     self.assertEqual(one["fans"]["hotend_cooling"]["speed"], 1.0)
@@ -312,7 +312,62 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
         merge_status(gateway.status, {"heater_fan e0e1_heater_block_fan": {"speed": 0.5}})
         self.assertEqual(gateway.snapshot(10)["fans"]["hotend_cooling"]["speed"], 0.5)
         merge_status(gateway.status, {"heater_fan heatbreak_fan": {"speed": 0.75}})
-        self.assertEqual(gateway.snapshot(11)["fans"]["hotend_cooling"]["speed"], 0.75)
+        self.assertEqual(gateway.snapshot(11)["fans"]["hotend_cooling"]["speed"], 0.5)
+        merge_status(gateway.status, {"heater_fan e0e1_heater_block_fan": {"speed": None}})
+        self.assertEqual(gateway.snapshot(11)["fans"]["hotend_cooling"]["speed_source"], "heater_fan heatbreak_fan")
         for value in (True, -0.1, 1.1, float("nan")):
             merge_status(gateway.status, {"fan": {"speed": value}})
             self.assertIsNone(gateway.snapshot(12)["fans"]["part_cooling"]["speed"])
+
+    def test_shared_hotend_rule_follows_either_heater_without_changing_part_fans(self):
+        gateway = Gateway("", MACHINE)
+        gateway.reset("connected", "ready")
+        # One Moonraker subscription snapshot followed by partial updates.
+        events = [
+            ({"extruder": {"target": 0, "temperature": 20}, "heater_bed": {"target": 110}}, None, None),
+            ({"extruder1": {"target": 0, "temperature": 50}, "fan": {"speed": 0.4}}, 0, 0.4),
+            ({"extruder": {"target": 210}}, 1, 0.4),
+            ({"extruder": {"target": 0}, "extruder1": {"target": 190}}, 1, 0.4),
+            ({"extruder1": {"target": 0, "temperature": 50.1}, "fan": {"speed": 0}}, 1, 0),
+            ({"extruder1": {"temperature": 50}, "extruder": {"temperature": 60}}, 1, 0),
+            ({"extruder": {"temperature": 50}}, 0, 0),
+            ({"extruder1": {"temperature": None}}, None, 0),
+            ({"extruder1": {"target": 180}}, 1, 0),
+        ]
+        for index, (delta, hotend, part) in enumerate(events):
+            with self.subTest(delta=delta):
+                now = index * 0.1
+                gateway.update_status(delta, now, now)
+                fans = gateway.snapshot(now)["fans"]
+                self.assertEqual(fans["hotend_cooling"]["speed"], hotend)
+                self.assertEqual(fans["hotend_cooling"]["speed_source"], "heater_rule" if hotend is not None else None)
+                self.assertIsNone(fans["hotend_cooling"]["rpm"])
+                self.assertEqual(fans["part_cooling"]["speed"], part)
+                self.assertEqual(fans["part_cooling"]["speed_source"], "fan" if part is not None else None)
+        gateway.reset("disconnected")
+        self.assertIsNone(gateway.snapshot(now)["fans"]["hotend_cooling"]["speed"])
+
+    def test_direct_hotend_pwm_and_zero_tach_survive_independent_partial_updates(self):
+        gateway = Gateway("", MACHINE)
+        gateway.reset("connected", "ready")
+        stock = "heater_fan e0e1_heater_block_fan"
+        gateway.update_status({"extruder": {"target": 200}, stock: {"rpm": 0},
+                               "heater_fan heatbreak_fan": {"speed": 0.4, "rpm": 1500}}, 1, 1)
+        fan = gateway.snapshot(1)["fans"]["hotend_cooling"]
+        self.assertEqual((fan["source"], fan["rpm"], fan["speed"], fan["speed_source"]), (stock, 0, 1, "heater_rule"))
+        gateway.update_status({stock: {"speed": 0}}, 2, 2)
+        fan = gateway.snapshot(2)["fans"]["hotend_cooling"]
+        self.assertEqual((fan["rpm"], fan["speed"], fan["speed_source"]), (0, 0, stock))
+
+    def test_single_hotend_alias_cannot_hide_second_heater(self):
+        gateway = Gateway("", MACHINE)
+        gateway.reset("connected", "ready")
+        alternate = "heater_fan heatbreak_fan"
+        gateway.update_status({"extruder": {"temperature": 20, "target": 0},
+                               "extruder1": {"temperature": 20, "target": 200},
+                               alternate: {"speed": 0, "rpm": 0}}, 1, 1)
+        fan = gateway.snapshot(1)["fans"]["hotend_cooling"]
+        self.assertEqual((fan["speed"], fan["speed_source"], fan["rpm"], fan["source"]), (1, "heater_rule", None, None))
+        gateway.update_status({alternate: {"speed": 1}}, 2, 2)
+        fan = gateway.snapshot(2)["fans"]["hotend_cooling"]
+        self.assertEqual((fan["speed"], fan["speed_source"], fan["rpm"], fan["source"]), (1, alternate, 0, alternate))
