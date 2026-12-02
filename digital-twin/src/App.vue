@@ -2,12 +2,22 @@
 <div class="shell">
   <main class="main">
     <header class="header">
-      <h1>Digital Twin <span>{{ state.machine.id }}</span></h1>
-      <div class="header-actions"><span class="connection-pill" role="status"><span :class="['status-dot', streaming ? '' : 'bad']"></span>{{ connectionLabel }}</span><button class="outline-btn" @click="showSettings=!showSettings">View settings</button></div>
+      <h1>Digital Twin <span>{{ sceneMachine.id }}</span></h1>
+      <div class="header-actions">
+        <span class="connection-pill" role="status"><span :class="['status-dot', program ? 'file-mode' : streaming ? '' : 'bad']"></span>{{ program ? 'FILE SIMULATION' : connectionLabel }}</span>
+        <input ref="fileInput" type="file" accept=".gcode,.gco,.g,.nc,text/plain" hidden @change="openGcode">
+        <button type="button" class="outline-btn" :disabled="jogInFlight" @click="fileInput.click()">Open G-code</button>
+        <button class="outline-btn" @click="showSettings=!showSettings">View settings</button>
+      </div>
     </header>
     <div class="content">
-      <div v-if="showSettings" class="settings"><label><input type="checkbox" v-model="renderEnabled"/> Enable browser 3D rendering</label><label><input type="checkbox" v-model="trailEnabled"/> Show recent motion trail</label><span>Motion samples: 5 Hz in mock mode</span></div>
-      <section class="kpi-grid">
+      <div v-if="showSettings" class="settings"><label><input type="checkbox" v-model="renderEnabled"/> Enable browser 3D rendering</label><label v-if="!program"><input type="checkbox" v-model="trailEnabled"/> Show recent motion trail</label><span v-if="sourceDemo && !program">Motion samples: 5 Hz in mock mode</span></div>
+      <div v-if="loadingFile || fileError" class="file-notice" :role="fileError ? 'alert' : 'status'">
+        <span>{{ fileError || `Reading ${loadingFile}…` }}</span>
+        <button v-if="loadingFile" class="outline-btn" @click="cancelRead">Cancel</button>
+        <button v-else class="outline-btn" @click="fileError = ''">Dismiss</button>
+      </div>
+      <section v-if="!program" class="kpi-grid">
         <div class="kpi"><span class="kpi-label">MACHINE STATUS <span class="kpi-symbol">●</span></span><div class="kpi-value" :class="{green: streaming}">{{ (state.job.state || 'unknown').toUpperCase() }}</div><div class="kpi-foot">Klipper: {{ state.connection.klipper || 'unknown' }}</div></div>
         <div class="kpi"><span class="kpi-label">PRINT PROGRESS <span class="kpi-symbol">◴</span></span><div class="kpi-value">{{ progress }}</div><div class="mini-progress"><div :style="{width: progressWidth}"></div></div></div>
         <div class="kpi"><span class="kpi-label">CURRENT LAYER <span class="kpi-symbol">▤</span></span><div class="kpi-value">{{ state.job.layer ?? '—' }} <small>/ {{ state.job.total_layers ?? '—' }}</small></div><div class="kpi-foot">{{ reading(state.motion.position?.z, 1, ' mm') }} Z position</div></div>
@@ -15,23 +25,52 @@
       </section>
       <div class="two-col">
         <section class="panel scene-panel">
-          <TwinScene v-if="cadUrl || (state.machine.model === 'GB4' && hasPose)"
-            :key="cadUrl || `${state.machine.volume.x}/${state.machine.volume.y}/${state.machine.volume.z}`"
-            :position="state.motion.position" :volume="state.machine.volume" :model-name="state.machine.name"
-            :motion-sample-time="state.motion.sample_time_ms" :motion-sample-age="state.motion.sample_age_ms"
-            :enabled="renderEnabled" :show-trail="trailEnabled"
-            :heaters="state.heaters" :active-extruder="state.motion.active_extruder"
-            :fans="state.fans"
-            :telemetry-available="streaming"
-            :cad-url="cadUrl" :cad-telemetry-status="cadTelemetryStatus"
-            :cad-axis-minimum="state.motion.axis_minimum" :cad-axis-maximum="state.motion.axis_maximum"
-            :xy-jog="xyJog" :jog-points="state.xy_jog_points"
-            :jog-commissioning="state.xy_jog_commissioning === true"
+          <TwinScene v-if="program || cadUrl || (state.machine.model === 'GB4' && hasPose)"
+            :key="sceneCadUrl || `${sceneMachine.volume.x}/${sceneMachine.volume.y}/${sceneMachine.volume.z}`"
+            :program="program" :simulation-time="playhead"
+            :position="program ? sample?.position : state.motion.position" :volume="sceneMachine.volume" :model-name="sceneMachine.name"
+            :motion-sample-time="program ? null : state.motion.sample_time_ms" :motion-sample-age="program ? null : state.motion.sample_age_ms"
+            :enabled="renderEnabled" :show-trail="!program && trailEnabled"
+            :heaters="program ? emptyReadings : state.heaters" :active-extruder="program ? null : state.motion.active_extruder"
+            :fans="program ? emptyReadings : state.fans"
+            :telemetry-available="!program && streaming"
+            :cad-url="sceneCadUrl" :cad-telemetry-status="program ? 'simulated' : cadTelemetryStatus"
+            :cad-axis-minimum="program ? playbackProfile.minimum : state.motion.axis_minimum"
+            :cad-axis-maximum="program ? playbackProfile.maximum : state.motion.axis_maximum"
+            :xy-jog="xyJog" :jog-points="program ? null : state.xy_jog_points"
+            :jog-commissioning="!program && state.xy_jog_commissioning === true"
             :jog-speed="state.xy_jog_speed_mm_s"
-            :emergency-stop="emergencyStop"/>
+            :emergency-stop="emergencyStop" @simulation-model-unavailable="useIllustrativeModel"/>
           <div v-else class="scene-root text-placeholder">{{ state.machine.model !== 'GB4' ? 'No model for this machine.' : 'Waiting for a homed XYZ position.' }}</div>
         </section>
-        <div class="right-stack">
+        <div v-if="program" class="right-stack">
+          <section class="panel playback-panel" aria-labelledby="playback-heading">
+            <div class="panel-heading"><h2 id="playback-heading" class="section-title">G-code playback</h2>
+              <span class="playback-state" role="status">{{ playing ? 'Playing' : playhead >= program.duration ? 'Complete' : playhead > 0 ? 'Paused' : 'Ready' }}</span>
+            </div>
+            <div class="playback-body">
+              <div class="playback-filename" :title="filename">{{ filename }}</div>
+              <div class="playback-time"><span>{{ clock(playhead) }} / {{ clock(program.duration) }}</span><strong>{{ Math.floor(100 * playhead / program.duration) }}%</strong></div>
+              <input class="playback-scrub" type="range" aria-label="Simulation time" :aria-valuetext="clock(playhead)" min="0"
+                :max="program.duration" step="any" :value="playhead" @input="seek($event.target.valueAsNumber)">
+              <div class="playback-controls">
+                <button class="outline-btn playback-button" @click="togglePlay">{{ playing ? 'Pause' : playhead >= program.duration ? 'Replay' : 'Play' }}</button>
+                <label>Speed <select v-model.number="speed"><option v-for="rate in [0.25, 1, 2, 5, 10, 50, 100]" :key="rate" :value="rate">{{ rate }}×</option></select></label>
+              </div>
+              <div class="telemetry-title">SIMULATED TOOLHEAD <span>mm</span></div>
+              <div class="coords"><div v-for="axis in ['x','y','z']" :key="axis"><span>{{ axis.toUpperCase() }}</span><strong>{{ reading(sample?.position[axis], 1) }}</strong></div></div>
+              <div class="misc-stats">
+                <div><span>Active tool</span><b>T{{ sample?.tool ?? 0 }}</b></div>
+                <div><span>G-code line</span><b>{{ currentMove?.lineNumber ?? '—' }}</b></div>
+                <div><span>Move type</span><b>{{ moveType }}</b></div>
+              </div>
+              <p v-if="cadFallback" role="status">{{ cadFallback }}</p>
+              <p>Timing follows programmed feed rates. Printer macros, heating waits and acceleration can change actual print time.</p>
+              <button class="outline-btn" @click="closePlayback">{{ sourceDemo ? 'Return to demo' : 'Return to telemetry' }}</button>
+            </div>
+          </section>
+        </div>
+        <div v-else class="right-stack">
           <section class="panel telemetry-panel">
             <div class="panel-heading"><div><div class="section-title">Telemetry</div><div class="section-sub">Reported machine state</div></div><span v-if="streaming" class="stream-indicator">● STREAMING</span></div>
             <div class="telemetry-body">
@@ -57,21 +96,148 @@
           </section>
         </div>
       </div>
-      <div v-if="sourceDemo" class="bottom-grid"><section class="panel events"><div class="panel-heading"><div><div class="section-title">Recent events</div><div class="section-sub">Demo event timeline</div></div><span class="tag-muted">LAST 24H</span></div><div class="events-body"><div><span class="event-point success"></span><span>Printer ready</span><time>09:12</time></div><div><span class="event-point success"></span><span>Print started</span><time>09:18</time></div><div><span class="event-point"></span><span>Target temperature reached</span><time>09:23</time></div></div></section></div>
+      <div v-if="sourceDemo && !program" class="bottom-grid"><section class="panel events"><div class="panel-heading"><div><div class="section-title">Recent events</div><div class="section-sub">Demo event timeline</div></div><span class="tag-muted">LAST 24H</span></div><div class="events-body"><div><span class="event-point success"></span><span>Printer ready</span><time>09:12</time></div><div><span class="event-point success"></span><span>Print started</span><time>09:18</time></div><div><span class="event-point"></span><span>Target temperature reached</span><time>09:23</time></div></div></section></div>
     </div>
   </main>
 </div>
 </template>
 <script setup>
-import {computed,ref,onMounted,onBeforeUnmount} from 'vue'
+import {computed,ref,shallowRef,onMounted,onBeforeUnmount} from 'vue'
 import TwinScene from './components/TwinScene.vue'
 import {MockTelemetry,GatewayTelemetry,emptyTelemetry,formatDuration,requestPrinterAction} from './lib/telemetry.js'
 import {fanReadings} from './lib/thermalOverlays.js'
+import {samplePlayback} from './lib/gcodePlayback.js'
 const gateway = import.meta.env.VITE_TELEMETRY_WS_URL
 const cadUrl = import.meta.env.VITE_GB4_CAD_URL || ''
 const approximateLiveCad = import.meta.env.VITE_GB4_APPROXIMATE_LIVE === 'true'
 const sourceDemo = !gateway
 const state = ref(emptyTelemetry())
+const fileInput = ref(null)
+const filename = ref('')
+const loadingFile = ref('')
+const fileError = ref('')
+const jogInFlight = ref(false)
+const program = shallowRef(null)
+const playbackProfile = shallowRef(null)
+const cadFallback = ref('')
+const sceneCadUrl = computed(() => program.value && cadFallback.value ? '' : cadUrl)
+const sceneMachine = computed(() => playbackProfile.value?.machine ?? state.value.machine)
+const emptyReadings = Object.freeze({})
+const playhead = ref(0)
+const playing = ref(false)
+const speed = ref(1)
+const sample = computed(() => program.value ? samplePlayback(program.value, playhead.value) : null)
+const currentMove = computed(() => program.value?.moves[sample.value?.moveIndex])
+const moveType = computed(() => {
+  const move = currentMove.value
+  if (!move) return '—'
+  if (move.extruding) return 'Depositing'
+  const { start, end } = move
+  return start.x === end.x && start.y === end.y && start.z === end.z ? 'Stationary' : 'Travel'
+})
+let worker = null
+let animation = null
+let previousFrame = 0
+
+function cancelRead() {
+  worker?.terminate()
+  worker = null
+  loadingFile.value = ''
+}
+
+function openGcode(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file || jogInFlight.value) return
+  cancelRead()
+  pause()
+  fileError.value = ''
+  loadingFile.value = file.name
+  const { machine, motion } = state.value
+  const profile = playbackProfile.value ?? { machine, minimum: motion.axis_minimum, maximum: motion.axis_maximum }
+  try {
+    const reader = new Worker(new URL('./lib/gcodePlayback.worker.js', import.meta.url), { type: 'module' })
+    worker = reader
+    reader.onmessage = ({ data }) => {
+      if (worker !== reader) return
+      cancelRead()
+      if (data.error) {
+        fileError.value = data.error
+        return
+      }
+      pause()
+      playbackProfile.value = profile
+      program.value = data.program
+      filename.value = file.name
+      cadFallback.value = ''
+      playhead.value = 0
+    }
+    reader.onerror = () => {
+      if (worker !== reader) return
+      cancelRead()
+      fileError.value = 'Could not read the G-code file.'
+    }
+    reader.postMessage(file)
+  } catch {
+    cancelRead()
+    fileError.value = 'Could not start the G-code reader in this browser.'
+  }
+}
+
+function useIllustrativeModel(reason) {
+  if (program.value) cadFallback.value = reason || 'Using the illustrative Gigabot model for playback.'
+}
+
+function pause() {
+  playing.value = false
+  if (animation !== null) cancelAnimationFrame(animation)
+  animation = null
+}
+
+function advance(now) {
+  if (!playing.value || !program.value) return
+  playhead.value = Math.min(program.value.duration, playhead.value + (now - previousFrame) / 1000 * speed.value)
+  previousFrame = now
+  if (playhead.value >= program.value.duration) pause()
+  else animation = requestAnimationFrame(advance)
+}
+
+function togglePlay() {
+  if (!program.value) return
+  if (playing.value) return pause()
+  if (playhead.value >= program.value.duration) playhead.value = 0
+  previousFrame = performance.now()
+  playing.value = true
+  animation = requestAnimationFrame(advance)
+}
+
+function seek(seconds) {
+  if (!program.value || !Number.isFinite(seconds)) return
+  pause()
+  playhead.value = Math.min(program.value.duration, Math.max(0, seconds))
+}
+
+function closePlayback() {
+  cancelRead()
+  pause()
+  program.value = null
+  playbackProfile.value = null
+  cadFallback.value = ''
+  filename.value = ''
+  fileError.value = ''
+  playhead.value = 0
+}
+
+function pauseInBackground() {
+  if (document.hidden) pause()
+}
+
+function clock(seconds) {
+  const whole = Math.floor(seconds)
+  const minutes = Math.floor(whole / 60)
+  const sec = String(whole % 60).padStart(2, '0')
+  return minutes < 60 ? `${minutes}:${sec}` : `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}:${sec}`
+}
 const status=ref('connecting'),showSettings=ref(false),renderEnabled=ref(true),trailEnabled=ref(true)
 const streaming = computed(() => ['demo', 'live'].includes(status.value))
 const fanStates = computed(() => fanReadings(state.value.fans, streaming.value))
@@ -87,17 +253,23 @@ const cadTelemetryStatus = computed(() => {
   if ((!approximateLiveCad && !state.value.xy_jog_points) || state.value.source !== 'moonraker') return 'uncalibrated'
   return hasPose.value ? 'approximate-live' : 'waiting'
 })
-const xyJog = computed(() => cadUrl && gateway && cadTelemetryStatus.value === 'approximate-live' &&
+const xyJog = computed(() => !program.value && !loadingFile.value && cadUrl && gateway && cadTelemetryStatus.value === 'approximate-live' &&
   Number.isFinite(state.value.xy_jog_speed_mm_s) && state.value.xy_jog_speed_mm_s >= 3 &&
   state.value.xy_jog_points && ['standby', 'complete', 'cancelled'].includes(state.value.job.state)
-  ? (target) => {
+  ? async (target) => {
+    if (program.value || loadingFile.value || jogInFlight.value) throw new Error('Printer jog unavailable.')
     const [a, b] = state.value.xy_jog_points
     const timeout = 1000 * (15 + Math.hypot(b[2] - a[2], b[3] - a[3]) / state.value.xy_jog_speed_mm_s)
-    return requestPrinterAction(gateway, '/jog-xy', { x: target.x, y: target.y }, timeout, (sent) =>
-      sent ? 'Jog result unknown. Check the printer before trying again.' : 'Could not connect to the jog gateway. No move was sent.')
+    jogInFlight.value = true
+    try {
+      return await requestPrinterAction(gateway, '/jog-xy', { x: target.x, y: target.y }, timeout, (sent) =>
+        sent ? 'Jog result unknown. Check the printer before trying again.' : 'Could not connect to the jog gateway. No move was sent.')
+    } finally {
+      jogInFlight.value = false
+    }
   }
   : null)
-const emergencyStop = computed(() => cadUrl && gateway && state.value.source === 'moonraker' && state.value.xy_jog_points
+const emergencyStop = computed(() => !program.value && cadUrl && gateway && state.value.source === 'moonraker' && state.value.xy_jog_points
   ? () => requestPrinterAction(gateway, '/emergency-stop', { stop: true }, 6500,
     () => "Stop not confirmed. Use the printer's physical stop immediately.")
   : null)
@@ -111,8 +283,17 @@ const thermals = computed(() => [
   { key: 'bed', label: 'Heated bed', limit: 110, style: 'cool' },
 ])
 let disconnect=null
-onMounted(()=>{const source=gateway?new GatewayTelemetry(gateway):new MockTelemetry();disconnect=source.connect((packet)=>{state.value=packet},(s)=>status.value=s)})
-onBeforeUnmount(()=>{disconnect?.()})
+onMounted(() => {
+  const source = gateway ? new GatewayTelemetry(gateway) : new MockTelemetry()
+  disconnect = source.connect((packet) => { state.value = packet }, (s) => status.value = s)
+  document.addEventListener('visibilitychange', pauseInBackground)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', pauseInBackground)
+  pause()
+  cancelRead()
+  disconnect?.()
+})
 </script>
 <style scoped>
 .text-placeholder { display: grid; place-items: center; padding: 1rem; color: var(--muted); text-align: center; }

@@ -9,8 +9,8 @@
     <div v-if="!isCad" class="scene-label top-right">{{ volume.x }} × {{ volume.y }} × {{ volume.z }} mm</div>
     <div v-if="!isCad" class="scene-label bottom-left"><span class="label-heading">X</span> {{ position.x.toFixed(1) }} <span class="label-heading">Y</span> {{ position.y.toFixed(1) }} <span class="label-heading">Z</span> {{ position.z.toFixed(1) }} <span class="muted">mm</span></div>
     <div class="scene-label bottom-right">DRAG TO ORBIT · SCROLL TO ZOOM</div>
-    <div v-if="hasCadMotion && cadUrl && followTelemetry && !telemetryPose" class="scene-label cad-follow-status" role="status">{{ cadFollowMessage }}</div>
-    <div v-if="enabled && !webglUnavailable" class="thermal-overlays">
+    <div v-if="!program && hasCadMotion && cadUrl && followTelemetry && !telemetryPose" class="scene-label cad-follow-status" role="status">{{ cadFollowMessage }}</div>
+    <div v-if="!program && enabled && !webglUnavailable" class="thermal-overlays">
       <svg class="thermal-leaders" width="100%" height="100%" aria-hidden="true">
         <g v-for="card in thermalCards" :key="card.id" :class="{ 'tool-active': card.active }">
           <path :d="`M ${card.anchorX} ${card.anchorY} L ${card.endX} ${card.endY}`"/>
@@ -43,18 +43,18 @@
       </div>
     </div>
     <div v-if="!webglUnavailable && (!isCad || cadReady)" class="view-controls">
-      <button v-for="view in ['ISO', 'FRONT', 'TOP']" :key="view" :class="{active: viewMode === view}" :aria-pressed="viewMode === view" @click="setView(view)">{{ view }}</button>
+      <button v-for="view in program ? ['ISO', 'FRONT', 'TOP', 'PRINT'] : ['ISO', 'FRONT', 'TOP']" :key="view" :class="{active: viewMode === view}" :aria-pressed="viewMode === view" @click="setView(view)">{{ view }}</button>
       <button v-if="!isCad" :class="{active: showPanels}" :aria-pressed="showPanels" @click="showPanels = !showPanels">PANELS</button>
     </div>
-    <div v-if="webglUnavailable" class="scene-disabled" role="status">WebGL unavailable. Telemetry is still shown.</div>
+    <div v-if="webglUnavailable" class="scene-disabled" role="status">WebGL unavailable. {{ program ? 'Simulation coordinates and playback controls are still available.' : 'Telemetry is still shown.' }}</div>
     <div v-else-if="isCad && !cadReady" class="scene-disabled" role="status">{{ cadError || 'Loading CAD...' }}</div>
     <div v-else-if="!enabled" class="scene-disabled">3D visualization paused to conserve resources</div>
   </div>
-    <div v-if="hasCadMotion && cadUrl" class="cad-motion" role="group" aria-label="CAD motion source">
+    <div v-if="!program && hasCadMotion && cadUrl" class="cad-motion" role="group" aria-label="CAD motion source">
       <label class="cad-follow"><input v-model="followTelemetry" type="checkbox" :disabled="Boolean(previewReturnPose)"> Follow telemetry</label>
       <p v-if="(followTelemetry || previewReturnPose) && cadMotionError" role="status">{{ cadMotionError }}</p>
     </div>
-    <div v-if="hasCadMotion && cadUrl" class="cad-motion" role="group" aria-label="XY drag preview">
+    <div v-if="!program && hasCadMotion && cadUrl" class="cad-motion" role="group" aria-label="XY drag preview">
       <button class="outline-btn" type="button" :disabled="!enabled || (jogPending && !previewTarget)" :aria-pressed="Boolean(previewTarget)"
         @click="togglePreviewTarget">{{ jogPoints ? (previewTarget ? 'Disable drag-to-move' : 'Enable drag-to-move') : (previewTarget ? 'Clear XY target' : 'Preview XY target') }}</button>
       <button v-if="emergencyStop || jogPending" class="outline-btn emergency-stop" type="button" @click="stopPrinter">Emergency stop printer</button>
@@ -79,7 +79,7 @@
       </template>
       </details>
     </div>
-    <div v-if="hasCadMotion && !followTelemetry && !previewReturnPose" class="cad-motion" role="group" aria-label="Manual CAD motion">
+    <div v-if="!program && hasCadMotion && !followTelemetry && !previewReturnPose" class="cad-motion" role="group" aria-label="Manual CAD motion">
       <details class="motion-details"><summary>Manual preview details</summary><p>Manual offsets from CAD pose · preview only. {{ hasCadChains ? 'Chains follow motion; belts stay static.' : 'Belts and chains stay static.' }}</p></details>
       <label v-for="axis in manualCadAxes" :key="axis.key">
         <span>{{ axis.label }}: {{ Number(cadPose[axis.key].toFixed(1)) }} mm</span>
@@ -101,9 +101,14 @@ import { createCadCableChain } from '../lib/cadCableChain.js'
 import { cadAxes, createCadMotionBuffer, estimatePrinterXY, mapCadPose, mapCalibratedXY, mapLiveCadPose, offsetCadPreviewTarget } from '../lib/cadMotion.js'
 import { cadHotendAnchors, fanReadings, hoveredThermalPart, layoutThermalCallouts, thermalReadings } from '../lib/thermalOverlays.js'
 import { cadFanAnchors, createFanRotations } from '../lib/fanRotations.js'
+import { samplePlayback } from '../lib/gcodePlayback.js'
+import { cadPrintPose, createPlateFrame, createPrintToolpath } from '../lib/twinToolpath.js'
 
+const emit = defineEmits(['simulation-model-unavailable'])
 const props = defineProps({
   position: { type: Object, default: null },
+  program: { type: Object, default: null },
+  simulationTime: { type: Number, default: 0 },
   motionSampleTime: { type: Number, default: null },
   motionSampleAge: { type: Number, default: null },
   volume: { type: Object, required: true },
@@ -201,6 +206,9 @@ const cadPlayback = createCadMotionBuffer(zeroCadPose(), performance.now())
 let lastFrame = 0
 let trailCount = 0
 let target, display
+let plateFrame, cadPrintOrigin, cadPrintNozzles, toolpath
+let printFocusY = null
+const printSample = computed(() => props.program ? samplePlayback(props.program, props.simulationTime) : null)
 
 function createScene() {
   try {
@@ -215,6 +223,7 @@ function createScene() {
   reducedMotion.addEventListener('change', syncFanAnimation)
   reducedMotion.addEventListener('change', syncCadPreview)
   document.addEventListener('visibilitychange', syncFanAnimation)
+  document.addEventListener('visibilitychange', resumePrint)
   scene.background = new THREE.Color('#14171b')
   camera = new THREE.PerspectiveCamera(38, 1, 1, 12000)
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5))
@@ -257,6 +266,9 @@ function createScene() {
     { id: 'right', object: machine.carriage, local: new THREE.Vector3(54, machine.nozzleHeight, 0) },
   ]
   scene.add(machine.model)
+  plateFrame = new THREE.Group()
+  plateFrame.position.set(-props.volume.x / 2, 0, props.volume.y / 2)
+  machine.bed.add(plateFrame)
   machine.enclosure.visible = showPanels.value
   target = mapGigabot4Position(props.position, props.volume, machine.nozzleHeight)
   display = { ...target }
@@ -271,6 +283,7 @@ function createScene() {
   }))
   trailLine.frustumCulled = false
   machine.bed.add(trailLine)
+  loadPrintProgram()
   resize()
   setView(viewMode.value)
   observer = new ResizeObserver(resize)
@@ -340,14 +353,27 @@ async function loadCad(grid) {
     grid.position.copy(cadBounds.getCenter(new THREE.Vector3()))
     grid.position.y = cadBounds.min.y - 1
     scene.add(model)
+    const surface = bed.children.find(node => (node.userData.name ?? node.name) === 'Build surface')
+    if (surface && thermalAnchors.length === 2) {
+      const bounds = new THREE.Box3().setFromObject(surface, true)
+      const center = bounds.getCenter(new THREE.Vector3())
+      // The usable XY rectangle is centered on the physical build surface.
+      // Store the neutral tip positions before telemetry articulates the model.
+      cadPrintOrigin = new THREE.Vector3(center.x - props.volume.x / 2, bounds.max.y, center.z + props.volume.y / 2)
+      const nozzleHeight = new THREE.Box3().setFromObject(carriage, true).min.y
+      cadPrintNozzles = thermalAnchors.map(({ object, local }) => object.localToWorld(local.clone()).setY(nozzleHeight))
+      plateFrame = createPlateFrame(bed, cadPrintOrigin)
+    }
     thermalModel = model
     initializeFanAnimation()
     hasCadMotion.value = Boolean(cadMotion)
     cadReady.value = true
     setView(viewMode.value)
+    loadPrintProgram()
   } catch (error) {
     if (model) { model.removeFromParent(); disposeScene(model) }
     if (!disposed) cadError.value = `Unable to open CAD: ${error.message}`
+    if (!disposed && props.program) emit('simulation-model-unavailable', cadError.value)
   }
 }
 
@@ -379,7 +405,7 @@ function stopCadFrames() {
 
 function syncCadMotion() {
   const pose = telemetryPose.value
-  if (!cadReady.value || !followTelemetry.value || previewReturnPose.value || !props.enabled || document.hidden) {
+  if (props.program || !cadReady.value || !followTelemetry.value || previewReturnPose.value || !props.enabled || document.hidden) {
     stopCadFrames()
     cadTarget = null
     return
@@ -513,7 +539,7 @@ function intersectTargetPlane(event) {
 
 function startTargetDrag(event) {
   clearThermalHover()
-  if (!previewTarget.value || !props.enabled || jogPending.value || targetDrag ||
+  if (props.program || !previewTarget.value || !props.enabled || jogPending.value || targetDrag ||
       event.target !== renderer.domElement || event.button !== 0 || !event.isPrimary) return
   const start = intersectTargetPlane(event)
   if (!start || start.distanceTo(targetMarker.position) > targetRadius) return
@@ -544,7 +570,7 @@ function clearThermalHover() {
 
 function onScenePointerMove(event) {
   moveTargetDrag(event)
-  if (!props.enabled || event.buttons || event.pointerType === 'touch' ||
+  if (props.program || !props.enabled || event.buttons || event.pointerType === 'touch' ||
       event.target !== renderer?.domElement) {
     clearThermalHover()
     return
@@ -627,6 +653,7 @@ async function stopPrinter() {
 }
 
 function applyTargetPreview() {
+  if (props.program) return
   previewReturnPose.value ??= { ...cadPose.value }
   cadPose.value = { ...cadPose.value, ...previewTarget.value }
   if (props.jogPoints) submitTargetJog()
@@ -640,7 +667,7 @@ function cancelTargetDrag(event) {
 }
 
 function onTargetKey(event) {
-  if (!previewTarget.value || !props.enabled || jogPending.value || targetDrag || event.target !== renderer.domElement) return
+  if (props.program || !previewTarget.value || !props.enabled || jogPending.value || targetDrag || event.target !== renderer.domElement) return
   if (event.key === 'Enter') {
     event.preventDefault()
     applyTargetPreview()
@@ -654,7 +681,7 @@ function onTargetKey(event) {
   setTargetPreview(offsetCadPreviewTarget(previewTarget.value, ...delta))
 }
 
-watch(cadPose, ({ x, y, z }) => {
+function applyCadPose({ x, y, z }) {
   if (!cadMotion) return
   const { gantry, bed, carriage, moveChains, origin } = cadMotion
   // The GLB is in meters: local +Z is screen right, +X is rearward, and -Y lowers the bed.
@@ -671,8 +698,12 @@ watch(cadPose, ({ x, y, z }) => {
       cadMotionError.value = error.message
     }
   }
+}
+watch(cadPose, (pose) => {
+  if (props.program || !cadMotion) return
+  applyCadPose(pose)
   if (props.jogPoints && previewTarget.value && !targetDrag && !targetEdited && !previewReturnPose.value) {
-    setTargetPreview({ x, y })
+    setTargetPreview({ x: pose.x, y: pose.y })
   }
   redrawCad()
 }, { deep: true })
@@ -703,10 +734,91 @@ function updateThermalOverlays() {
       .some((key) => Math.abs(card[key] - previous[i][key]) > 0.25))) thermalLayout.value = next
 }
 
+function loadPrintProgram() {
+  if (!renderer || disposed) return
+  toolpath?.dispose()
+  toolpath = null
+  if (!props.program) {
+    clearTrail()
+    if (viewMode.value === 'PRINT') setView('ISO')
+    if (cadMotion) {
+      applyCadPose(cadPose.value)
+      syncCadPreview()
+    } else if (machine && props.position) {
+      target = mapGigabot4Position(props.position, props.volume, machine.nozzleHeight)
+    }
+    return
+  }
+  if (!plateFrame) {
+    if (isCad.value && (cadError.value || cadReady.value)) emit('simulation-model-unavailable',
+      cadError.value || 'The CAD export needs a named build surface and two nozzle tips for print playback.')
+    return
+  }
+  if (previewTarget.value) togglePreviewTarget()
+  stopCadFrames()
+  cadTarget = null
+  clearThermalHover()
+  clearTrail()
+  if (!props.enabled || document.hidden) return
+  toolpath = createPrintToolpath(props.program)
+  plateFrame.add(toolpath.group)
+  syncPrintSample()
+  if (viewMode.value === 'PRINT') setView('PRINT')
+}
+
+function syncPrintSample() {
+  if (!props.enabled || document.hidden) return
+  const sample = printSample.value
+  if (!sample || !toolpath) return
+  toolpath.reveal(sample)
+  if (cadMotion) {
+    applyCadPose(cadPrintPose(sample.position, sample.tool, cadPrintOrigin, cadPrintNozzles))
+  } else {
+    target = mapGigabot4Position(sample.position, props.volume, machine.nozzleHeight)
+    // The mock pose is referenced to the left nozzle. Bring the selected tip to the deposited bead.
+    target.x -= (thermalAnchors[sample.tool] ?? thermalAnchors[0]).local.x
+    display = { ...target }
+    updateMotion()
+  }
+  if (viewMode.value === 'PRINT' && printFocusY !== null) {
+    plateFrame.updateWorldMatrix(true, false)
+    const y = plateFrame.matrixWorld.elements[13]
+    camera.position.y += y - printFocusY
+    controls.target.y += y - printFocusY
+    printFocusY = y
+  }
+  if (isCad.value) redrawCad()
+}
+function resumePrint() {
+  if (!props.program || !props.enabled || document.hidden) return
+  if (toolpath) syncPrintSample()
+  else loadPrintProgram()
+}
+watch(() => props.program, loadPrintProgram)
+watch(() => props.simulationTime, syncPrintSample)
+
 function setView(mode) {
+  if (mode === 'PRINT' && (!toolpath || toolpath.bounds.isEmpty())) mode = 'ISO'
   viewMode.value = mode
   if (!camera) return
   const directions = { ISO: [0.52, 0.25, 1], FRONT: [0, 0, 1], TOP: [0, 1, 0.001] }
+  controls.minDistance = mode === 'PRINT' ? 5 : 400
+  camera.near = isCad.value && mode !== 'PRINT' ? 25 : 1
+  camera.updateProjectionMatrix()
+  printFocusY = null
+  if (mode === 'PRINT') {
+    plateFrame.updateWorldMatrix(true, false)
+    const sphere = toolpath.bounds.clone().applyMatrix4(plateFrame.matrixWorld).getBoundingSphere(new THREE.Sphere())
+    const angle = THREE.MathUtils.degToRad(camera.fov / 2)
+    const halfFov = Math.min(angle, Math.atan(Math.tan(angle) * camera.aspect))
+    controls.target.copy(sphere.center)
+    camera.position.copy(sphere.center).addScaledVector(new THREE.Vector3(0.55, 0.8, 1).normalize(),
+      Math.max(35, sphere.radius * 1.15) / Math.sin(halfFov))
+    printFocusY = plateFrame.matrixWorld.elements[13]
+    controls.update()
+    if (isCad.value) redrawCad()
+    return
+  }
   if (isCad.value) {
     if (!cadBounds) return
     const sphere = cadBounds.getBoundingSphere(new THREE.Sphere())
@@ -797,7 +909,7 @@ function render(timestamp) {
 }
 
 watch(() => [props.position?.x, props.position?.y, props.position?.z], () => {
-  if (!machine) return
+  if (props.program || !machine || !props.position) return
   target = mapGigabot4Position(props.position, props.volume, machine.nozzleHeight)
   if (!props.showTrail || frame === null) return
   if (trailCount === maxTrailPoints) {
@@ -813,7 +925,7 @@ watch(() => props.enabled, (enabled) => {
     clearThermalHover()
     cancelTargetDrag()
     if (props.jogPoints && previewTarget.value) togglePreviewTarget()
-  }
+  } else resumePrint()
   if (isCad.value) syncCadPreview()
   else syncAnimation()
 })
@@ -842,11 +954,13 @@ onBeforeUnmount(() => {
   reducedMotion?.removeEventListener('change', syncFanAnimation)
   reducedMotion?.removeEventListener('change', syncCadPreview)
   document.removeEventListener('visibilitychange', syncFanAnimation)
+  document.removeEventListener('visibilitychange', resumePrint)
   stopCadFrames()
   document.removeEventListener('visibilitychange', syncAnimation)
   document.removeEventListener('visibilitychange', syncCadPreview)
   observer?.disconnect()
   controls?.dispose()
+  toolpath?.dispose()
   disposeScene(scene)
   renderer?.dispose()
   renderer?.domElement.remove()

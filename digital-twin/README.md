@@ -14,6 +14,12 @@ npm run dev
 
 Open the local Vite URL shown in your terminal on your development computer, not on the printer touchscreen. The app animates an illustrative Gigabot 4 with clearly labeled simulated data. The model omits the upper hood, rear electrical box, and Z guide rails, but keeps both Z leadscrews. Drag to orbit, scroll to zoom, or use the ISO, FRONT, and TOP presets. Toggle PANELS to hide the translucent lower panels.
 
+## Simulate a G-code file
+
+Choose **Open G-code** in the dashboard, select a plain-text print file, and press **Play**. The file is read in the browser. The active nozzle follows travel and extrusion moves, the bed lowers with Z, and deposited paths stay attached to the plate. Drag the time slider to inspect a move, change the playback speed, or use the **PRINT** camera to frame the part. Return to the demo or telemetry when finished.
+
+Playback uses the file's printer coordinates in millimeters. T0 and T1 select the left and right nozzles. The player understands linear moves, XY arcs, positioning and extrusion modes, retractions, and timed dwells. Heating waits, firmware macros, acceleration, and machine-specific tool-change sequences are outside the simulation. The clock estimates commanded motion time. The player never sends the imported file or its commands to the printer.
+
 ## Production build
 
 ```bash
