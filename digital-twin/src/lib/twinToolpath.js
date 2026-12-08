@@ -46,16 +46,34 @@ export function createPrintToolpath(program) {
   const { deposited, moveIndices } = index
 
   const group = new THREE.Group()
-  const geometry = new THREE.CylinderGeometry(0.5, 0.5, 1, 6)
+  const geometry = new THREE.BoxGeometry(1, 1, 1)
+  const tipGeometry = new THREE.CylinderGeometry(0.5, 0.5, 1, 6)
   const material = new THREE.MeshStandardMaterial({ roughness: 0.75 })
   const total = deposited[moves.length]
-  // Small jobs fit in one draw. Large jobs can cull entire sections and draw
-  // subpixel finished beads as lines at their exact 3D endpoints.
-  const useDistanceDetail = total > 32768
-  const chunks = index.chunks.map(chunk => ({ ...chunk, beads: null, lines: null,
+  const useChunkedBuild = total > 32768
+  const surfaceGeometry = useChunkedBuild ? geometry.clone() : null
+  const surfaceMaterial = useChunkedBuild ? material.clone() : null
+  if (surfaceGeometry) {
+    const { normal } = geometry.attributes
+    surfaceGeometry.clearGroups()
+    surfaceGeometry.setIndex(Array.from(geometry.index.array).filter(vertex =>
+      normal.getX(vertex) > 0 || normal.getZ(vertex) > 0))
+    surfaceMaterial.side = THREE.DoubleSide
+    surfaceMaterial.onBeforeCompile = shader => {
+      shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `
+        #include <begin_vertex>
+        vec3 surfaceToCamera = isOrthographic ? vec3(0.0, 0.0, 1.0)
+          : -(modelViewMatrix * instanceMatrix[3]).xyz;
+        vec3 surfaceNormal = mat3(modelViewMatrix) * mat3(instanceMatrix) * objectNormal;
+        if (dot(surfaceToCamera, surfaceNormal) < 0.0) transformed -= objectNormal;
+      `)
+    }
+  }
+  // Subpixel end caps can be omitted, but retain the camera-facing top and
+  // side of each bead: unlit centerlines erase hollow interiors and depth.
+  const chunks = index.chunks.map(chunk => ({ ...chunk, beads: null, surface: null,
     bounds: new THREE.Box3(), maxWidth: 0, distant: false }))
   const layers = index.layers
-  const lineMaterial = useDistanceDetail ? new THREE.LineBasicMaterial({ vertexColors: true }) : null
   const bounds = new THREE.Box3(new THREE.Vector3(...index.min), new THREE.Vector3(...index.max))
 
   function chunkIndex(index) {
@@ -76,15 +94,14 @@ export function createPrintToolpath(program) {
     beads.raycast = () => {}
     group.add(beads)
     chunk.beads = beads
-    if (useDistanceDetail) {
-      const lines = new THREE.BufferGeometry()
-      lines.setAttribute('position', new THREE.BufferAttribute(new Float32Array(capacity * 6), 3))
-      lines.setAttribute('color', new THREE.BufferAttribute(new Uint8Array(capacity * 6), 3, true).setUsage(THREE.DynamicDrawUsage))
-      lines.setDrawRange(0, 0)
-      chunk.lines = new THREE.LineSegments(lines, lineMaterial)
-      chunk.lines.visible = false
-      chunk.lines.raycast = () => {}
-      group.add(chunk.lines)
+    if (surfaceGeometry) {
+      const surface = new THREE.InstancedMesh(surfaceGeometry, surfaceMaterial, 0)
+      surface.name = 'Distant extrusion surfaces'
+      surface.instanceMatrix = beads.instanceMatrix
+      surface.visible = false
+      surface.raycast = () => {}
+      group.add(surface)
+      chunk.surface = surface
     }
     for (let local = 0; local < capacity; local++) {
       const move = readPrintMove(moves, moveIndices[chunk.offset + local])
@@ -93,20 +110,16 @@ export function createPrintToolpath(program) {
       beads.setColorAt(local, tint)
       chunk.bounds.expandByPoint(start).expandByPoint(end)
       chunk.maxWidth = Math.max(chunk.maxWidth, move.width || 0.8, move.height || 0.3)
-      if (chunk.lines) {
-        const { position, color } = chunk.lines.geometry.attributes
-        start.toArray(position.array, local * 6)
-        end.toArray(position.array, local * 6 + 3)
-        color.setXYZ(local * 2, tint.r, tint.g, tint.b)
-        color.setXYZ(local * 2 + 1, tint.r, tint.g, tint.b)
-      }
     }
     beads.instanceColor?.setUsage(THREE.DynamicDrawUsage)
     beads.boundingSphere = chunk.bounds.expandByScalar(chunk.maxWidth / 2).getBoundingSphere(new THREE.Sphere())
-    if (chunk.lines) chunk.lines.geometry.boundingSphere = beads.boundingSphere
+    if (chunk.surface) {
+      chunk.surface.instanceColor = beads.instanceColor
+      chunk.surface.boundingSphere = beads.boundingSphere
+    }
     setChunkCount(chunk)
   }
-  const tip = new THREE.InstancedMesh(geometry, material, 1)
+  const tip = new THREE.InstancedMesh(tipGeometry, material, 1)
   tip.name = 'Active extrusion'
   tip.frustumCulled = false
   tip.visible = false
@@ -136,23 +149,22 @@ export function createPrintToolpath(program) {
   tip.count = 0
   let lastVisible = -1, previousMove = -1, previousProgress = -1, highlightedLayer = -1
   let visibleCount = 0, nextToBuild = 0
-  if (!useDistanceDetail) {
+  if (!useChunkedBuild) {
     buildChunk(chunks[0])
     // Keep the existing small-job ordering: finished beads followed by tip.
     group.remove(tip)
     group.add(tip)
   }
-  function showChunk(chunk) {
-    if (!chunk.beads) return
-    chunk.beads.visible = chunk.beads.count > 0 && !chunk.distant
-    if (chunk.lines) chunk.lines.visible = chunk.beads.count > 0 && chunk.distant
-  }
-
   function setChunkCount(chunk) {
     if (!chunk.beads) return
     chunk.beads.count = Math.max(0, Math.min(visibleCount - chunk.offset, chunk.capacity))
-    if (chunk.lines) chunk.lines.geometry.setDrawRange(0, chunk.beads.count * 2)
+    if (chunk.surface) chunk.surface.count = chunk.beads.count
     showChunk(chunk)
+  }
+
+  function showChunk(chunk) {
+    chunk.beads.visible = chunk.beads.count > 0 && !chunk.distant
+    if (chunk.surface) chunk.surface.visible = chunk.beads.count > 0 && chunk.distant
   }
 
   function colorLayer(layer, color) {
@@ -166,20 +178,11 @@ export function createPrintToolpath(program) {
         index += count
         continue
       }
-      const lineColors = chunk.lines?.geometry.attributes.color
       for (let i = local; i < local + count; i++) {
         chunk.beads.setColorAt(i, color)
-        if (lineColors) {
-          lineColors.setXYZ(i * 2, color.r, color.g, color.b)
-          lineColors.setXYZ(i * 2 + 1, color.r, color.g, color.b)
-        }
       }
       chunk.beads.instanceColor.addUpdateRange(local * 3, count * 3)
       chunk.beads.instanceColor.needsUpdate = true
-      if (lineColors) {
-        lineColors.addUpdateRange(local * 6, count * 6)
-        lineColors.needsUpdate = true
-      }
       index += count
     }
   }
@@ -218,7 +221,7 @@ export function createPrintToolpath(program) {
 
   const modelView = new THREE.Matrix4()
   function updateView(camera, heightPx, inspectPrint = false) {
-    if (!useDistanceDetail || lastVisible < 0) return false
+    if (!useChunkedBuild || lastVisible < 0) return false
     // Joining mid-print or seeking builds history across frames instead of
     // allocating millions of future beads in one main-thread task.
     const deadline = performance.now() + 4
@@ -228,7 +231,7 @@ export function createPrintToolpath(program) {
       nextToBuild++
     }
     const building = nextToBuild <= lastVisible
-    if (!(heightPx > 0)) return building
+    if (!camera || !(heightPx > 0)) return building
     group.updateWorldMatrix(true, false)
     modelView.multiplyMatrices(camera.matrixWorldInverse, group.matrixWorld)
     const scale = group.matrixWorld.getMaxScaleOnAxis()
@@ -237,14 +240,12 @@ export function createPrintToolpath(program) {
     for (let i = 0; i <= lastVisible; i++) {
       const chunk = chunks[i]
       if (!chunk.beads) continue
-      const {center, radius} = chunk.beads.boundingSphere
+      const { center, radius } = chunk.beads.boundingSphere
       const depth = -(m[2] * center.x + m[6] * center.y + m[10] * center.z + m[14])
       const nearest = camera.isPerspectiveCamera ? Math.max(camera.near, depth - radius * scale) : 1
-      // Use the widest bead and nearest point in the chunk, so zoomed-in
-      // geometry stays dimensional. Hysteresis avoids flicker while orbiting.
       const detailedLayer = inspectPrint && chunk.layer === highlightedLayer
       const threshold = detailedLayer ? (chunk.distant ? 0.45 : 0.35)
-        : inspectPrint ? (chunk.distant ? 2.5 : 2) : (chunk.distant ? 1.25 : 1)
+        : (chunk.distant ? 1.25 : 1)
       const distant = chunk.maxWidth * projection / nearest < threshold
       if (distant !== chunk.distant) {
         chunk.distant = distant
@@ -258,11 +259,13 @@ export function createPrintToolpath(program) {
     group.removeFromParent()
     for (const chunk of chunks) {
       chunk.beads?.dispose()
-      chunk.lines?.geometry.dispose()
+      chunk.surface?.dispose()
     }
-    lineMaterial?.dispose()
     tip.dispose()
     geometry.dispose()
+    tipGeometry.dispose()
+    surfaceGeometry?.dispose()
+    surfaceMaterial?.dispose()
     material.dispose()
   }
   return { group, bounds, reveal, updateView, dispose }

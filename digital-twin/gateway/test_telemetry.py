@@ -252,7 +252,7 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
             await sockets.put(socket)
             async for raw in socket:
                 request = json.loads(raw)
-                await requests.put(request["method"])
+                await requests.put((request["method"], request["params"]["objects"]))
                 await socket.send(json.dumps({"jsonrpc": "2.0", "id": request["id"],
                                               "result": {"status": initial_status(), "eventtime": 0}}))
 
@@ -275,7 +275,10 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(one["fans"]["hotend_cooling"]["speed"], 1.0)
                     self.assertTrue(one["motion"]["motors"]["x"]["enabled"])
                     self.assertTrue(one["motion"]["motors"]["x"]["homed"])
-                    self.assertEqual(requests.get_nowait(), "printer.objects.subscribe")
+                    method, objects = requests.get_nowait()
+                    self.assertEqual(method, "printer.objects.subscribe")
+                    self.assertEqual(objects["extruder2"], ["temperature", "target"])
+                    self.assertIsNone(one["heaters"]["extruder2"]["actual"])
                     self.assertTrue(requests.empty())
                     original = sockets.get_nowait()
 
@@ -285,6 +288,14 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(changed["motion"]["position"], one["motion"]["position"])
                     self.assertEqual(changed["motion"]["sample_time_ms"], one["motion"]["sample_time_ms"])
                     self.assertIsNone(changed["job"]["remaining_s"])
+                    await notify(original, "notify_status_update",
+                                 [{"extruder1": {"temperature": 201.2, "target": 205},
+                                   "extruder2": {"temperature": 209.6, "target": 210}}, 1.1])
+                    bands = await until(first, lambda packet: packet["heaters"]["extruder2"]["actual"] == 209.6)
+                    self.assertEqual([bands["heaters"][name]["actual"] for name in
+                                      ("extruder", "extruder1", "extruder2")], [223, 201.2, 209.6])
+                    self.assertEqual(bands["heaters"]["extruder2"]["target"], 210)
+                    self.assertEqual(bands["heaters"]["nozzle_right"], bands["heaters"]["extruder1"])
                     await notify(original, "notify_status_update",
                                  [{"motion_report": {"live_position": [300, 300, 164, 0]}}, 0.25])
                     moved = await until(first, lambda packet: packet["motion"]["position"]["x"] == 300)
@@ -303,12 +314,14 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
                     offline = await until(second, lambda packet: packet["connection"]["klipper"] == "shutdown")
                     self.assertIsNone(offline["motion"]["position"])
                     self.assertIsNone(offline["heaters"]["nozzle"]["actual"])
+                    self.assertTrue(all(offline["heaters"][name]["actual"] is None
+                                        for name in ("extruder", "extruder1", "extruder2")))
                     self.assertIsNone(offline["fans"]["part_cooling"]["speed"])
                     self.assertIsNone(offline["fans"]["hotend_cooling"]["speed"])
                     self.assertIsNone(offline["motion"]["motors"]["x"]["enabled"])
                     await notify(original, "notify_klippy_ready")
                     await until(first, ready)
-                    self.assertEqual(requests.get_nowait(), "printer.objects.subscribe")
+                    self.assertEqual(requests.get_nowait()[0], "printer.objects.subscribe")
                     await notify(original, "notify_klippy_disconnected")
                     klipper_offline = await until(first, lambda packet: packet["connection"]["klipper"] == "disconnected")
                     self.assertEqual(klipper_offline["connection"]["moonraker"], "connected")
@@ -317,7 +330,7 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
                     await until(first, lambda packet: packet["connection"]["moonraker"] == "disconnected")
                     await until(first, ready)
                     resumed = sockets.get_nowait()
-                    self.assertEqual(requests.get_nowait(), "printer.objects.subscribe")
+                    self.assertEqual(requests.get_nowait()[0], "printer.objects.subscribe")
                     self.assertEqual(len(gateway.viewers), 2)
                 await asyncio.wait_for(resumed.wait_closed(), 4)
 

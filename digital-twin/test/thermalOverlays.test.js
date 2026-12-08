@@ -1,7 +1,46 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { BoxGeometry, Group, Mesh, PerspectiveCamera, Raycaster, Vector3 } from 'three'
-import { cadHotendAnchors, fanReadings, hoveredThermalPart, layoutThermalCallouts, thermalReadings } from '../src/lib/thermalOverlays.js'
+import { cadHeaterBandAnchors, cadHotendAnchors, fanReadings, heaterBandReadings, hoveredThermalPart, layoutThermalCallouts, thermalReadings } from '../src/lib/thermalOverlays.js'
+
+test('FGF band temperatures map bottom to top without confusing heater zones with active tools', () => {
+  const heaters = { extruder: { actual: 241.25 }, extruder1: { actual: 220.5 }, extruder2: { actual: 0 },
+    nozzle: { actual: 999 }, nozzle_right: { actual: 998 }, bed: { actual: 65 } }
+  const readings = heaterBandReadings(heaters, true)
+  assert.deepEqual(readings.map(({ id, actual }) => [id, actual]),
+    [['extruder', 241.25], ['extruder1', 220.5], ['extruder2', 0]])
+  assert.deepEqual(readings.map(({ display }) => display), ['241.3\u00b0C', '220.5\u00b0C', '0.0\u00b0C'])
+  const legacy = heaterBandReadings({ nozzle: { actual: 210 }, nozzle_right: { actual: 200 }, bed: { actual: 65 } }, true)
+  assert.deepEqual(legacy.map(({ actual }) => actual), [210, 200, null])
+  assert.equal(legacy[2].status, 'Unavailable')
+})
+
+test('FGF band labels clear disconnected readings and never replace missing channels with zero', () => {
+  const heaters = { extruder: { actual: 240 }, extruder1: { actual: 230 }, extruder2: { actual: 220 } }
+  assert.ok(heaterBandReadings(heaters, false).every(item =>
+    item.actual === null && item.status === 'Offline' && item.display === '\u2014\u00b0C'))
+  for (const actual of [undefined, null, NaN, Infinity, '240', true]) {
+    const reading = heaterBandReadings({ extruder2: { actual } }, true)[2]
+    assert.equal(reading.actual, null)
+    assert.equal(reading.status, 'Unavailable')
+  }
+  const explicitMissing = heaterBandReadings({ extruder: { actual: null }, nozzle: { actual: 240 } }, true)
+  assert.equal(explicitMissing[0].actual, null, 'an unavailable named channel overrides a legacy alias')
+})
+
+test('FGF band registration rejects missing or merged bands instead of inventing label locations', () => {
+  const carriage = new Group()
+  assert.deepEqual(cadHeaterBandAnchors(carriage), [])
+  carriage.userData.process = 'fgf'
+  assert.throws(() => cadHeaterBandAnchors(carriage), /one heater-cuff mesh/)
+  const head = new Group()
+  head.name = 'GBXToolhead'
+  carriage.add(head)
+  const cuffs = new Mesh(new BoxGeometry(0.04, 0.04, 0.04))
+  cuffs.userData.name = 'Heater cuffs'
+  head.add(cuffs)
+  assert.throws(() => cadHeaterBandAnchors(carriage), /three separate, finite heater bands/)
+})
 
 test('the shared front fans can use either hotend even with an empty gateway fan alias', () => {
   const channels = {

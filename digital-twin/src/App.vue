@@ -2,19 +2,23 @@
 <div class="shell">
   <main class="main">
     <header class="header">
-      <h1>Digital Twin <span>{{ sceneMachine.id }}</span></h1>
+      <div class="header-identity">
+        <img class="brand-logo" src="/re3d-logo.svg" alt="re:3D" width="104" height="36">
+        <div class="header-title">
+          <h1>Digital Twin</h1>
+          <span class="header-machine">{{ offlineSimulation ? sceneMachine.name : sceneMachine.id }}</span>
+        </div>
+      </div>
       <div class="header-actions">
         <span class="connection-pill" role="status"><span :class="['status-dot', program || offlineSimulation ? 'file-mode' : streaming ? '' : 'bad']"></span>{{ program ? 'FILE SIMULATION' : connectionLabel }}</span>
         <label v-if="offlineSimulation" class="printer-picker">Printer <select v-model="selectedCadModel" @change="useConfiguredModel"><option v-for="(model, key) in printerModels" :key="key" :value="key">{{ model.label }}</option></select></label>
-        <input ref="modelInput" type="file" accept=".glb" hidden @change="openPrinterModel">
-        <button type="button" class="outline-btn" :disabled="jogInFlight" @click="modelInput.click()">Open printer model</button>
         <input ref="fileInput" type="file" accept=".gcode,.gco,.g,.nc,text/plain" hidden @change="openGcode">
         <button type="button" class="outline-btn" :disabled="jogInFlight" @click="fileInput.click()">Open G-code</button>
         <button class="outline-btn" @click="showSettings=!showSettings">View settings</button>
       </div>
     </header>
     <div class="content">
-      <div v-if="showSettings" class="settings"><label><input type="checkbox" v-model="renderEnabled"/> Enable browser 3D rendering</label><label><input type="checkbox" :checked="animateFans ?? !reduceFanMotion" @change="animateFans = $event.target.checked"/> Animate fans</label><label v-if="!offlineSimulation">Printer model <select v-model="selectedCadModel" :disabled="jogInFlight" @change="useConfiguredModel"><option value="auto">Automatic ({{ sceneMachine.name }})</option><option value="configured">{{ configuredCadLabel }}</option><option value="xlt">GB4 XLT</option><option value="terabot">Terabot</option><option v-for="(model, key) in fgfModels" :key="key" :value="key">{{ model.label }}</option></select></label><label v-if="!program && !localCad && !cadUrl"><input type="checkbox" v-model="trailEnabled"/> Show recent motion trail</label><span v-if="sourceDemo && !program">Motion samples: 5 Hz in mock mode</span><button v-if="localCad" class="outline-btn" @click="useConfiguredModel">{{ cadUrl ? 'Restore selected printer model' : 'Close printer model' }}</button></div>
+      <div v-if="showSettings" class="settings"><label><input type="checkbox" v-model="renderEnabled"/> Enable browser 3D rendering</label><label><input type="checkbox" :checked="animateFans ?? !reduceFanMotion" @change="animateFans = $event.target.checked"/> Animate fans</label><label v-if="!offlineSimulation">Printer model <select v-model="selectedCadModel" :disabled="jogInFlight" @change="useConfiguredModel"><option value="auto">Automatic ({{ sceneMachine.name }})</option><option value="configured">{{ configuredCadLabel }}</option><option value="xlt">GB4 XLT</option><option value="terabot">Terabot</option><option v-for="(model, key) in fgfModels" :key="key" :value="key">{{ model.label }}</option></select></label><label v-if="!program && !cadUrl"><input type="checkbox" v-model="trailEnabled"/> Show recent motion trail</label><span v-if="sourceDemo && !program">Motion samples: 5 Hz in mock mode</span></div>
       <div v-if="loadingFile || fileError" class="file-notice" :role="fileError ? 'alert' : 'status'">
         <span>{{ fileError || `Reading ${loadingFile}…` }}</span>
         <button v-if="loadingFile" class="outline-btn" @click="cancelRead">Cancel</button>
@@ -28,8 +32,8 @@
       </section>
       <div class="two-col">
         <section class="panel scene-panel">
-          <TwinScene v-if="localCad || cadUrl || (!program && !sourceDemo && state.machine.model === 'GB4' && hasPose)"
-            :key="localCad ? localCadRevision : (cadUrl || `${sceneMachine.volume.x}/${sceneMachine.volume.y}/${sceneMachine.volume.z}`)"
+          <TwinScene v-if="cadUrl || (!program && !sourceDemo && state.machine.model === 'GB4' && hasPose)"
+            :key="cadUrl || `${sceneMachine.volume.x}/${sceneMachine.volume.y}/${sceneMachine.volume.z}`"
             :program="program" :simulation-time="playhead" :playback-rate="playing ? speed : 0" :offline-simulation="offlineSimulation"
             :live-job="!program && status === 'live' && realPrintActive" :live-state="state.job.state"
             :live-program="program ? null : liveView.program" :live-sample="program ? null : liveView.sample"
@@ -44,14 +48,15 @@
             :motors="program ? emptyReadings : state.motion.motors"
             :drive-sample="driveSample" :drive-mm-per-rev="playbackProfile?.drivePitches ?? liveDrivePitches"
             :telemetry-available="!program && streaming"
-            :cad-file="localCad" :cad-url="sceneCadUrl" :cad-label="cadLabel" :cad-telemetry-status="program ? 'simulated' : cadTelemetryStatus"
+            :cad-url="cadUrl" :cad-label="cadLabel" :cad-telemetry-status="program ? 'simulated' : cadTelemetryStatus"
             :cad-axis-minimum="program ? playbackProfile.minimum : state.motion.axis_minimum"
             :cad-axis-maximum="program ? playbackProfile.maximum : state.motion.axis_maximum"
-            :xy-jog="xyJog" :jog-points="fgfSelected || program || localCad || realPrintActive ? null : state.xy_jog_points"
-            :jog-commissioning="!fgfSelected && !program && !localCad && !realPrintActive && state.xy_jog_commissioning === true"
+            :xy-controls-enabled="xyControlsEnabled"
+            :xy-jog="xyJog" :jog-points="fgfSelected || program || realPrintActive ? null : state.xy_jog_points"
+            :jog-commissioning="!fgfSelected && !program && !realPrintActive && state.xy_jog_commissioning === true"
             :jog-speed="state.xy_jog_speed_mm_s"
             :emergency-stop="emergencyStop" @playback-ready="playbackReady = $event"/>
-          <div v-else-if="program || sourceDemo" class="scene-root text-placeholder" role="status"><p>Open a printer model (.glb).</p></div>
+          <div v-else-if="program || sourceDemo" class="scene-root text-placeholder" role="status"><p>Choose a printer model.</p></div>
           <div v-else class="scene-root text-placeholder">{{ state.machine.model !== 'GB4' ? 'No model for this machine.' : 'Waiting for a homed XYZ position.' }}</div>
         </section>
         <div v-if="program" class="right-stack">
@@ -154,12 +159,10 @@ const cadUrl = computed(() => fgfModels[activeCadModel.value]?.url ?? (activeCad
 const cadLabel = computed(() => fgfModels[activeCadModel.value]?.label.toUpperCase() ?? (activeCadModel.value === 'terabot' ? 'TERABOT'
   : activeCadModel.value === 'xlt' ? 'GIGABOT 4 XLT' : configuredCadLabel.toUpperCase()))
 const approximateLiveCad = import.meta.env.VITE_GB4_APPROXIMATE_LIVE === 'true'
+const xyControlsEnabled = false
 const sourceDemo = !offlineSimulation && !gateway
 const state = ref(emptyTelemetry())
 const fileInput = ref(null)
-const modelInput = ref(null)
-const localCad = shallowRef(null)
-const localCadRevision = ref(0)
 const filename = ref('')
 const loadingFile = ref('')
 const fileError = ref('')
@@ -175,7 +178,6 @@ const liveDrivePitches = computed(previous => {
 })
 let receivedAt = 0
 let driveExpiry
-const sceneCadUrl = computed(() => localCad.value ? '' : cadUrl.value)
 const sceneMachine = computed(() => playbackProfile.value?.machine ??
   (offlineSimulation ? simulationProfile(activeCadModel.value).machine : state.value.machine))
 const emptyReadings = Object.freeze({})
@@ -195,25 +197,9 @@ let localRead = null
 let animation = null
 let previousFrame = 0
 
-function openPrinterModel(event) {
-  const file = event.target.files?.[0]
-  event.target.value = ''
-  if (!file || jogInFlight.value) return
-  if (!/\.glb$/i.test(file.name) || file.size > 64 * 1024 ** 2) {
-    fileError.value = 'Choose a .glb printer model no larger than 64 MB.'
-    return
-  }
-  pause()
-  playbackReady.value = false
-  fileError.value = ''
-  localCad.value = file
-  localCadRevision.value++
-}
-
 function useConfiguredModel() {
   pause()
   playbackReady.value = false
-  localCad.value = null
   if (offlineSimulation && program.value) playbackProfile.value = simulationProfile(activeCadModel.value)
 }
 
@@ -376,11 +362,11 @@ const cadTelemetryStatus = computed(() => {
   if ((!approximateLiveCad && !state.value.xy_jog_points) || state.value.source !== 'moonraker') return 'uncalibrated'
   return hasPose.value ? 'approximate-live' : 'waiting'
 })
-const xyJog = computed(() => state.value.machine.model === 'GB4' && activeCadModel.value === 'configured' && !program.value && !loadingFile.value && sceneCadUrl.value && configuredCadUrl && configuredGateway && cadTelemetryStatus.value === 'approximate-live' &&
+const xyJog = computed(() => xyControlsEnabled && state.value.machine.model === 'GB4' && activeCadModel.value === 'configured' && !program.value && !loadingFile.value && cadUrl.value && configuredCadUrl && configuredGateway && cadTelemetryStatus.value === 'approximate-live' &&
   Number.isFinite(state.value.xy_jog_speed_mm_s) && state.value.xy_jog_speed_mm_s >= 3 &&
   state.value.xy_jog_points && ['standby', 'complete', 'cancelled'].includes(state.value.job.state)
   ? async (target) => {
-    if (program.value || loadingFile.value || localCad.value || realPrintActive.value || jogInFlight.value) throw new Error('Printer jog unavailable.')
+    if (!xyControlsEnabled || program.value || loadingFile.value || realPrintActive.value || jogInFlight.value) throw new Error('Printer jog unavailable.')
     const [a, b] = state.value.xy_jog_points
     const timeout = 1000 * (15 + Math.hypot(b[2] - a[2], b[3] - a[3]) / state.value.xy_jog_speed_mm_s)
     jogInFlight.value = true
@@ -392,7 +378,7 @@ const xyJog = computed(() => state.value.machine.model === 'GB4' && activeCadMod
     }
   }
   : null)
-const emergencyStop = computed(() => !fgfSelected.value && !program.value && sceneCadUrl.value && configuredCadUrl && configuredGateway && state.value.source === 'moonraker' && state.value.xy_jog_points
+const emergencyStop = computed(() => !fgfSelected.value && !program.value && cadUrl.value && configuredCadUrl && configuredGateway && state.value.source === 'moonraker' && state.value.xy_jog_points
   ? () => requestPrinterAction(gateway, '/emergency-stop', { stop: true }, 6500,
     () => "Stop not confirmed. Use the printer's physical stop immediately.")
   : null)

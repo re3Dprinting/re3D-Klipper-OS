@@ -7,7 +7,9 @@ import { DRIVE_SAMPLE_HOLD_MS, extruderDriveReading } from './extruderDrive.js'
  *  motion:{position:{x,y,z},homed_axes:'xyz',speed_mm_s,extruding,active_extruder,extruder_velocity_mm_s,
  *    extruder_sample_time_ms,extruder_sample_age_ms,extruder_position_mm,extruder_position_time_ms,
  *    extruder_position_age_ms,extruder_drives},
- *  heaters:{nozzle:{actual,target},bed:{actual,target}},fans:{part_cooling:{speed,rpm},hotend_cooling:{speed,rpm}},
+ *  heaters:{nozzle:{actual,target},nozzle_right:{actual,target},bed:{actual,target},
+ *    extruder:{actual,target},extruder1:{actual,target},extruder2:{actual,target}},
+ *  fans:{part_cooling:{speed,rpm},hotend_cooling:{speed,rpm}},
  *  job:{state,file,progress,elapsed_s,remaining_s,layer,total_layers},
  *  system:{cpu_pct,ram_pct,pi_temp_c},connection:{moonraker:'connected',mcu:'ready'}}
  */

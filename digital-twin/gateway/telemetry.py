@@ -33,6 +33,7 @@ OBJECTS = {
     "virtual_sdcard": ["progress", "file_position", "file_size"],
     "extruder": ["temperature", "target"],
     "extruder1": ["temperature", "target"],
+    "extruder2": ["temperature", "target"],
     "heater_bed": ["temperature", "target"],
     "webhooks": ["state"],
     **{name: ["speed", "rpm"] for names in FAN_OBJECTS.values() for name in names},
@@ -262,7 +263,8 @@ class Gateway:
             self.heaters = {
                 alias: {"actual": number(self.status.get(obj, {}).get("temperature")),
                         "target": number(self.status.get(obj, {}).get("target"))}
-                for alias, obj in (("nozzle", "extruder"), ("nozzle_right", "extruder1"), ("bed", "heater_bed"))
+                for alias, obj in (("nozzle", "extruder"), ("nozzle_right", "extruder1"), ("bed", "heater_bed"),
+                                   ("extruder", "extruder"), ("extruder1", "extruder1"), ("extruder2", "extruder2"))
             }
             self.thermal_sample = now
         packet = normalize(self.machine, self.source, self.status, self.upstream, self.klipper, self.heaters,

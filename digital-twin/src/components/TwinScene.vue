@@ -65,18 +65,20 @@
       <label class="cad-follow"><input v-model="followTelemetry" type="checkbox" :disabled="Boolean(previewReturnPose)"> Follow telemetry</label>
       <p v-if="(followTelemetry || previewReturnPose) && cadMotionError" role="status">{{ cadMotionError }}</p>
     </div>
-    <div v-if="!program && hasCadMotion && cadUrl" class="cad-motion" role="group" :aria-label="isLiveJob ? 'Printer motion' : 'XY drag preview'">
-      <button v-if="!isLiveJob" class="outline-btn" type="button" :disabled="!enabled || (jogPending && !previewTarget)" :aria-pressed="Boolean(previewTarget)"
+    <div v-if="!program && hasCadMotion && cadUrl" class="cad-motion" role="group" :aria-label="xyControlsEnabled && !isLiveJob ? 'XY drag preview' : 'Printer motion'">
+      <button v-if="xyControlsEnabled && !isLiveJob" class="outline-btn" type="button" :disabled="!enabled || (jogPending && !previewTarget)" :aria-pressed="Boolean(previewTarget)"
         @click="togglePreviewTarget">{{ jogPoints ? (previewTarget ? 'Disable drag-to-move' : 'Enable drag-to-move') : (previewTarget ? 'Clear XY target' : 'Preview XY target') }}</button>
-      <button v-if="emergencyStop || jogPending" class="outline-btn emergency-stop" type="button" @click="stopPrinter">Emergency stop printer</button>
+      <button v-if="(xyControlsEnabled && emergencyStop) || jogPending" class="outline-btn emergency-stop" type="button" @click="stopPrinter">Emergency stop printer</button>
       <p v-if="stopStatus" role="alert">{{ stopStatus }}</p>
       <p v-if="jogStatus" role="status">{{ jogStatus }}</p>
       <details class="motion-details">
       <summary>Motion details</summary>
       <p>Motors: {{ motorStates.map(motor => `${motor.axis.toUpperCase()}: ${motor.label}`).join('; ') }}</p>
-      <p v-if="jogCommissioning && !isLiveJob">Two-point commissioning: mapping has not been independently verified. No per-move distance cap; XY travel limits still apply. Speed {{ jogSpeed }} mm/s. Stay at the printer with the physical stop accessible.</p>
+      <p v-if="fgfPreview">Heat bands (bottom to top): {{ heaterBandStates.map(heater => `${heater.id}: ${heater.display}`).join('; ') }}</p>
+      <p v-if="xyControlsEnabled && jogCommissioning && !isLiveJob">Two-point commissioning: mapping has not been independently verified. No per-move distance cap; XY travel limits still apply. Speed {{ jogSpeed }} mm/s. Stay at the printer with the physical stop accessible.</p>
       <p v-if="previewReturnPose && followTelemetry">Live model tracking paused during XY preview. Telemetry readings remain live.</p>
       <p v-else-if="isLiveJob || (followTelemetry && telemetryPose)">{{ cadFollowMessage }}</p>
+      <template v-if="xyControlsEnabled">
       <p v-if="previewTarget && jogPending" role="status">XY move in progress. Dragging is locked until completion. Disabling drag-to-move does not stop the current move; use emergency stop if needed.</p>
       <p v-else-if="previewTarget && jogPoints" role="status">Physical drag-to-move armed at {{ jogSpeed }} mm/s: releasing the dragged target requests an XY move immediately. It stays armed after successful moves until you disable it. Verify clearance before dragging. Arrow keys then Enter also request movement.</p>
       <p v-else-if="previewTarget">Model preview only. Drag, or use arrow keys and Enter.</p>
@@ -88,9 +90,10 @@
         <p v-if="confirmedTarget">{{ jogCommissioning ? 'Two-point estimated destination' : 'Calibrated destination' }}: X {{ confirmedTarget.x.toFixed(2) }}, Y {{ confirmedTarget.y.toFixed(2) }} mm. Verify the path is clear. Z will not move.</p>
         <p v-else>Target is outside the calibrated XY area.</p>
       </template>
+      </template>
       </details>
     </div>
-    <div v-if="!program && !isLiveJob && hasCadMotion && !followTelemetry && !previewReturnPose" class="cad-motion" role="group" aria-label="Manual CAD motion">
+    <div v-if="xyControlsEnabled && !program && !isLiveJob && hasCadMotion && !followTelemetry && !previewReturnPose" class="cad-motion" role="group" aria-label="Manual CAD motion">
       <label v-for="axis in manualCadAxes" :key="axis.key">
         <span>{{ axis.label }}: {{ Number(cadPose[axis.key].toFixed(1)) }} mm</span>
         <input v-model.number="cadPose[axis.key]" type="range" :aria-label="axis.label"
@@ -109,7 +112,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { createGigabot4, mapGigabot4Position } from '../lib/gigabot4.js'
 import { createCadCableChain } from '../lib/cadCableChain.js'
 import { cadAxes, createCadMotionBuffer, estimatePrinterXY, mapCadPose, mapCalibratedXY, mapLiveCadPose, offsetCadPreviewTarget } from '../lib/cadMotion.js'
-import { cadHotendAnchors, fanReadings, hoveredThermalPart, layoutThermalCallouts, thermalReadings } from '../lib/thermalOverlays.js'
+import { cadHeaterBandAnchors, cadHotendAnchors, createHeaterBandLabels, fanReadings, heaterBandReadings, hoveredThermalPart, layoutThermalCallouts, thermalReadings } from '../lib/thermalOverlays.js'
 import { createCadFans } from '../lib/fanRotations.js'
 import { createExtruderGears } from '../lib/extruderGears.js'
 import { createFrontBarFade } from '../lib/frontBarFade.js'
@@ -156,6 +159,7 @@ const props = defineProps({
   cadTelemetryStatus: { type: String, default: 'waiting' },
   cadAxisMinimum: { type: Object, default: null },
   cadAxisMaximum: { type: Object, default: null },
+  xyControlsEnabled: { type: Boolean, default: false },
   xyJog: { type: Function, default: null },
   jogPoints: { type: Array, default: null },
   jogCommissioning: { type: Boolean, default: false },
@@ -176,6 +180,8 @@ const playbackModelError = ref('')
 const thermalLayout = ref([])
 const motorStates = computed(() => motorReadings(props.motors, props.telemetryAvailable))
 let motorIndicators
+const heaterBandStates = computed(() => heaterBandReadings(props.heaters, props.telemetryAvailable && !props.program))
+let heaterBandLabels
 const fanStates = computed(() => fanReadings(props.fans, props.telemetryAvailable, props.heaters))
 const fanIconPeriods = new WeakMap()
 function syncFanIcon(element, period) {
@@ -473,6 +479,11 @@ async function loadCad(grid) {
     motorIndicators = createMotorIndicators(props.cadUrl ? cadMotorAnchors(model) : [])
     scene.add(motorIndicators.group)
     syncMotorIndicators()
+    if (fgfPreview.value) {
+      heaterBandLabels = createHeaterBandLabels(cadHeaterBandAnchors(carriage))
+      scene.add(heaterBandLabels.group)
+      syncHeaterBandLabels()
+    }
     fanAnimation = createCadFans(cadMotion?.carriage)
     extruderGears = createExtruderGears(cadMotion?.carriage)
     overheadFade = createOverheadFade(gantry, surface)
@@ -672,6 +683,7 @@ watch([fanStates, () => props.driveSample, () => props.driveMmPerRev, () => prop
   () => props.animateFans], syncFanAnimation)
 
 function togglePreviewTarget() {
+  if (!props.xyControlsEnabled && !previewTarget.value) return
   const canvas = renderer.domElement
   targetEdited = false
   if (previewTarget.value) {
@@ -724,7 +736,7 @@ function intersectTargetPlane(event) {
 
 function startTargetDrag(event) {
   clearThermalHover()
-  if (props.program || isLiveJob.value || !previewTarget.value || !props.enabled || jogPending.value || targetDrag ||
+  if (!props.xyControlsEnabled || props.program || isLiveJob.value || !previewTarget.value || !props.enabled || jogPending.value || targetDrag ||
       event.target !== renderer.domElement || event.button !== 0 || !event.isPrimary) return
   const start = intersectTargetPlane(event)
   if (!start || start.distanceTo(targetMarker.position) > targetRadius) return
@@ -737,7 +749,7 @@ function startTargetDrag(event) {
 }
 
 function moveTargetDrag(event) {
-  if (targetDrag?.id !== event.pointerId) return
+  if (!props.xyControlsEnabled || targetDrag?.id !== event.pointerId) return
   event.stopPropagation()
   const point = intersectTargetPlane(event)
   if (point) {
@@ -779,7 +791,7 @@ function finishTargetDrag() {
 }
 
 function endTargetDrag(event) {
-  if (targetDrag?.id !== event.pointerId) return
+  if (!props.xyControlsEnabled || targetDrag?.id !== event.pointerId) return
   moveTargetDrag(event)
   const changed = previewTarget.value.x !== targetDrag.pose.x || previewTarget.value.y !== targetDrag.pose.y
   finishTargetDrag()
@@ -788,7 +800,7 @@ function endTargetDrag(event) {
 
 async function submitTargetJog() {
   const request = props.xyJog
-  if (!request || !confirmedTarget.value || jogPending.value) {
+  if (!props.xyControlsEnabled || !request || !confirmedTarget.value || jogPending.value) {
     jogStatus.value = 'Jog not sent: physical control is unavailable.'
     if (previewTarget.value) togglePreviewTarget()
     return
@@ -838,7 +850,7 @@ async function stopPrinter() {
 }
 
 function applyTargetPreview() {
-  if (props.program || isLiveJob.value) return
+  if (!props.xyControlsEnabled || props.program || isLiveJob.value) return
   previewReturnPose.value ??= { ...cadPose.value }
   cadPose.value = { ...cadPose.value, ...previewTarget.value }
   if (props.jogPoints) submitTargetJog()
@@ -852,7 +864,7 @@ function cancelTargetDrag(event) {
 }
 
 function onTargetKey(event) {
-  if (props.program || isLiveJob.value || !previewTarget.value || !props.enabled || jogPending.value || targetDrag || event.target !== renderer.domElement) return
+  if (!props.xyControlsEnabled || props.program || isLiveJob.value || !previewTarget.value || !props.enabled || jogPending.value || targetDrag || event.target !== renderer.domElement) return
   if (event.key === 'Enter') {
     event.preventDefault()
     applyTargetPreview()
@@ -865,6 +877,10 @@ function onTargetKey(event) {
   targetEdited = true
   setTargetPreview(offsetCadPreviewTarget(previewTarget.value, ...delta, cadPreviewAxes.value))
 }
+
+watch(() => props.xyControlsEnabled, (enabled) => {
+  if (!enabled && previewTarget.value) togglePreviewTarget()
+})
 
 let lastChainUpdate = -Infinity
 const chainDisplacement = new THREE.Vector3()
@@ -942,6 +958,7 @@ function drawCad(now) {
     if (fansTurning) fanAnimation.update(fanStates.value, now / 1000)
     if (gearsTurning) applyDrive(now)
     if (motorIndicators?.group.visible) motorIndicators.update(motorStates.value)
+    if (heaterBandLabels?.group.visible) heaterBandLabels.update(heaterBandStates.value)
     frontBarFading = frontBarFade.update(camera, controls.target, now, reducedMotion.matches)
     overheadFading = overheadFade.update(camera, controls.target, now, reducedMotion.matches)
     const inspectPrint = viewMode.value === 'PRINT'
@@ -963,6 +980,15 @@ function syncMotorIndicators() {
 }
 
 watch([motorStates, () => props.enabled, () => props.program], syncMotorIndicators)
+
+function syncHeaterBandLabels() {
+  if (!heaterBandLabels) return
+  heaterBandLabels.group.visible = props.enabled && !document.hidden
+  heaterBandLabels.update(heaterBandStates.value)
+  redrawCad()
+}
+
+watch([heaterBandStates, () => props.enabled, () => props.program], syncHeaterBandLabels)
 
 const hoverCenter = new THREE.Vector3()
 let lastThermalPick = -Infinity
@@ -1215,6 +1241,7 @@ watch(() => props.showTrail, clearTrail)
 watch(showPanels, (visible) => { if (machine) machine.enclosure.visible = visible })
 onMounted(createScene)
 onMounted(() => document.addEventListener('visibilitychange', syncMotorIndicators))
+onMounted(() => document.addEventListener('visibilitychange', syncHeaterBandLabels))
 function disposeScene(root) {
   const resources = new Set()
   root?.traverse((object) => {
@@ -1243,6 +1270,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', syncAnimation)
   document.removeEventListener('visibilitychange', syncCadPreview)
   document.removeEventListener('visibilitychange', syncMotorIndicators)
+  document.removeEventListener('visibilitychange', syncHeaterBandLabels)
   observer?.disconnect()
   controls?.dispose()
   overheadFade?.dispose()

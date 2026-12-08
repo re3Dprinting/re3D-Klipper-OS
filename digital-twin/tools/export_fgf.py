@@ -65,7 +65,7 @@ VARIANTS = (
     ("terabot", "terabot.glb", "terabot-x.glb"),
 )
 TOOLHEAD_ACCENTS = {
-    "Heater cuffs": ((0.45, 0.48, 0.51), 0.28, 0.46),
+    "Heater cuffs": cad.FINISHES["Dark hardware"],
     "Extruder screw": ((0.22, 0.27, 0.32), 0.75, 0.30),
 }
 

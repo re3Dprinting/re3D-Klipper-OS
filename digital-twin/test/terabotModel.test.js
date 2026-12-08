@@ -9,8 +9,8 @@ import { cadPrintPose } from '../src/lib/twinToolpath.js'
 import { cadMotorAnchors, createMotorIndicators, motorReadings } from '../src/lib/motorOverlays.js'
 import { estimatePrinterXY, mapLiveCadPose, offsetCadPreviewTarget } from '../src/lib/cadMotion.js'
 
-async function loadModel() {
-  const file = await readFile(new URL('../public/cad/terabot.glb', import.meta.url))
+async function loadModel(name = 'terabot') {
+  const file = await readFile(new URL(`../public/cad/${name}.glb`, import.meta.url))
   assert.ok(file.byteLength < 64 * 1024 ** 2)
   return (await new GLTFLoader().parseAsync(
     file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength), '')).scene
@@ -28,10 +28,46 @@ test('Terabot preserves the native dual toolhead, 36-inch plate, and source limi
   const size = new Box3().setFromObject(surface).getSize(new Vector3())
   assert.ok(Math.abs(size.x - 0.9144) < 1e-6 && Math.abs(size.z - 0.9144) < 1e-6)
   assert.ok(model.userData.sourceLimitations.includes('Terabot Bed Frame Lower Subassy'))
-  assert.equal(model.getObjectByName('ChainY'), undefined)
+  for (const name of ['ChainY', 'ChainYFixedMount', 'ChainYMovingMount', 'NativeYChainStart']) {
+    assert.equal(model.getObjectByName(name), undefined, `FFF does not include ${name}`)
+  }
   assert.deepEqual(model.userData.cableChains, ['ChainX', 'ChainZ'])
   assert.equal(model.userData.yChain, undefined)
   assert.deepEqual(cadMotorAnchors(model).map(({ id }) => id), ['x', 'y-left', 'y-right', 'z-left', 'z-right'])
+})
+
+test('both Terabot variants seat a support plate beneath the unchanged print surface and carry it with bed Z', async () => {
+  for (const name of ['terabot', 'terabot-x']) {
+    const model = await loadModel(name)
+    const bed = model.getObjectByName('Bed'), plate = model.getObjectByName('BedPlate')
+    assert.equal(plate?.parent, bed)
+    assert.equal(plate.userData.approximate, true)
+    assert.match(model.userData.bedPlate, /Approximate.*mounting details unverified/)
+    const surface = bed.children.find(mesh => mesh.userData.name === 'Build surface')
+    const support = bed.children.find(mesh => mesh.userData.name === 'Satin aluminum')
+    assert.equal(plate.material, support.material)
+    const surfaceBounds = new Box3().setFromObject(surface, true)
+    const plateBounds = new Box3().setFromObject(plate, true)
+    const supportBounds = new Box3().setFromObject(support, true)
+    for (const axis of ['x', 'z']) {
+      assert.ok(Math.abs(plateBounds.min[axis] - surfaceBounds.min[axis]) < 1e-8)
+      assert.ok(Math.abs(plateBounds.max[axis] - surfaceBounds.max[axis]) < 1e-8)
+    }
+    assert.ok(Math.abs(plateBounds.max.y - surfaceBounds.min.y) < 1e-8, 'plate contacts the surface underside')
+    assert.ok(Math.abs(plateBounds.min.y - supportBounds.max.y) < 1e-8, 'plate seats on the bed supports')
+    assert.ok(Math.abs(plateBounds.getSize(new Vector3()).y - 0.0142875) < 1e-7)
+    assert.ok(Math.abs(plate.userData.thicknessMm - 14.2875) < 1e-7)
+    const frame = model.getObjectByName('Frame')
+    const fixed = new Box3().setFromObject(frame, true)
+    for (const offset of [-0.3, -0.9]) {
+      bed.position.y = offset
+      model.updateMatrixWorld(true)
+      const actual = new Box3().setFromObject(plate, true)
+      assert.ok(actual.min.distanceTo(plateBounds.min.clone().add(new Vector3(0, offset, 0))) < 1e-8)
+      assert.ok(actual.max.distanceTo(plateBounds.max.clone().add(new Vector3(0, offset, 0))) < 1e-8)
+      assert.deepEqual(new Box3().setFromObject(frame, true), fixed)
+    }
+  }
 })
 
 test('all five Terabot motor badges sit above dark casings and track axis state and gantry movement', async () => {

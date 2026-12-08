@@ -9,7 +9,7 @@ import { createCadCableChain } from '../src/lib/cadCableChain.js'
 import { createCadFans } from '../src/lib/fanRotations.js'
 import { createExtruderGears } from '../src/lib/extruderGears.js'
 import { cadMotorAnchors } from '../src/lib/motorOverlays.js'
-import { cadHotendAnchors } from '../src/lib/thermalOverlays.js'
+import { cadHeaterBandAnchors, cadHotendAnchors } from '../src/lib/thermalOverlays.js'
 import { cadPrintPose, createPlateFrame } from '../src/lib/twinToolpath.js'
 import { createFrontBarFade } from '../src/lib/frontBarFade.js'
 
@@ -152,6 +152,15 @@ for (const [variant, baseFile, fgfFile, retainedCount] of [
     const cuffs = toolhead.children.find(node => node.userData.name === 'Heater cuffs')
     const screw = toolhead.children.find(node => node.userData.name === 'Extruder screw')
     const aluminum = toolhead.children.find(node => node.userData.name === 'Satin aluminum')
+    const bandAnchors = cadHeaterBandAnchors(carriage)
+    assert.deepEqual(bandAnchors.map(anchor => anchor.id), ['extruder', 'extruder1', 'extruder2'])
+    for (const [i, anchor] of bandAnchors.entries()) {
+      assert.equal(anchor.object, cuffs)
+      if (i) assert.ok(anchor.local.y > bandAnchors[i - 1].local.y, 'heater channels run bottom to top')
+      const start = cuffs.localToWorld(anchor.local.clone().add(new Vector3(-anchor.radius - 0.001, 0, 0)))
+      const hit = new Raycaster(start, new Vector3(1, 0, 0)).intersectObject(cuffs)[0]
+      assert.ok(hit && Math.abs(hit.distance - 0.001) < 0.00005, 'label radius follows the real sleeve surface')
+    }
     for (const part of [cuffs, screw]) {
       assert.ok(part?.isMesh && part.geometry.attributes.position.count > 0, 'accented part geometry is retained')
       assert.equal(part.material.opacity, 1, 'accent finishes do not expose hidden internal parts')
@@ -161,9 +170,6 @@ for (const [variant, baseFile, fgfFile, retainedCount] of [
       assert.ok(Math.hypot(r - neutral.r, g - neutral.g, b - neutral.b) > 0.2,
         'accent remains distinct from the neutral toolhead')
     }
-    const cuffShade = cuffs.material.color.toArray().map((value, i) => value / aluminum.material.color.toArray()[i])
-    assert.ok(cuffShade.every(value => value > 0.6 && value < 0.9), 'cuffs are subtly darker than the body')
-    assert.ok(Math.max(...cuffShade) - Math.min(...cuffShade) < 0.00001, 'cuffs retain the neutral aluminum hue')
     assert.ok(screw.material.color.b > screw.material.color.r)
     assert.equal(carriage.userData.sourceParts.filter(name => name.startsWith('[12637] ')).length, 3)
     assert.equal(carriage.userData.sourceParts.filter(name => name.startsWith('[12288] ')).length, 1)
@@ -182,6 +188,10 @@ for (const [variant, baseFile, fgfFile, retainedCount] of [
       ray.set(motor.local.clone(), motor.normal.clone().negate())
       const hit = ray.intersectObject(motor.object, true)[0]
       assert.equal(hit?.object.userData.name, 'Dark hardware', `${motor.id} still sits on a motor casing`)
+      assert.deepEqual(cuffs.material.color.toArray(), hit.object.material.color.toArray(),
+        `heater sleeves match the ${motor.id} motor casing`)
+      assert.equal(cuffs.material.metalness, hit.object.material.metalness)
+      assert.equal(cuffs.material.roughness, hit.object.material.roughness)
       assert.ok(Math.abs(hit.distance - 0.001) < 0.00001)
     }
 
@@ -201,6 +211,7 @@ for (const [variant, baseFile, fgfFile, retainedCount] of [
     const bounds = new Box3().setFromObject(surface, true), center = bounds.getCenter(new Vector3())
     const origin = new Vector3(center.x - 295, bounds.max.y, center.z + 305)
     const nozzles = [carriage.localToWorld(tip.clone())]
+    const bandRest = bandAnchors.map(anchor => anchor.object.localToWorld(anchor.local.clone()))
     const slider = carriage.getObjectByName('RailSlider')
     const sliderRest = slider ? new Box3().setFromObject(slider, true) : null
     const bridge = model.getObjectByName('NativeXBridge')
@@ -228,6 +239,11 @@ for (const [variant, baseFile, fgfFile, retainedCount] of [
       model.updateMatrixWorld(true)
       const deposited = plate.localToWorld(new Vector3(position.x, height, -position.y))
       assert.ok(deposited.distanceTo(carriage.localToWorld(tip.clone())) < 1e-6)
+      bandAnchors.forEach((anchor, i) => {
+        const actual = anchor.object.localToWorld(anchor.local.clone())
+        assert.ok(actual.distanceTo(bandRest[i].clone().add(new Vector3(pose.x, 0, -pose.y))) < 1e-6,
+          'heat-band labels follow the toolhead, not the descending bed')
+      })
       if (native) {
         const movedSlider = new Box3().setFromObject(slider, true)
         const movedBridge = new Box3().setFromObject(bridge, true)

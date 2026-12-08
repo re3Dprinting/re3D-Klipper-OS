@@ -2,9 +2,11 @@
 
 import argparse
 from bisect import bisect_right
+from copy import deepcopy
 import math
 from pathlib import Path
 import re
+import struct
 
 import export_gb3_base as cad
 from export_gb4_xlt import named_node, read_glb, write_glb
@@ -458,6 +460,65 @@ def extend_chains(name, shapes):
     return result
 
 
+def add_bed_plate(document, binary):
+    bed = document["nodes"][named_node(document, "Bed")]
+    if any(document["nodes"][index].get("name") == "BedPlate" for index in bed["children"]):
+        raise ValueError("Terabot bed already contains a support plate")
+    nodes = [document["nodes"][index] for index in bed["children"]]
+    surface, = [node for node in nodes if node.get("name") == "Build surface"]
+    support, = [node for node in nodes if node.get("name") == "Satin aluminum"]
+    if any(key in node for node in (surface, support) for key in ("matrix", "translation", "rotation", "scale")):
+        raise ValueError("Expected bed surface and supports in the same local coordinates")
+    primitive, = document["meshes"][surface["mesh"]]["primitives"]
+    support_primitive, = document["meshes"][support["mesh"]]["primitives"]
+    accessor = document["accessors"][primitive["attributes"]["POSITION"]]
+    support_accessor = document["accessors"][support_primitive["attributes"]["POSITION"]]
+    if accessor["componentType"] != 5126 or accessor["type"] != "VEC3" or accessor["count"] != 24:
+        raise ValueError("Expected the original rectangular Terabot print surface")
+    lower, upper = accessor["min"], accessor["max"]
+    bottom, top = support_accessor["max"][1], lower[1]
+    thickness = top - bottom
+    if not 0 < thickness < 0.03 or any(abs(upper[axis] - lower[axis] - 0.9144) > 1e-6 for axis in (0, 2)):
+        raise ValueError("Unexpected Terabot bed footprint or support-to-surface gap")
+    view = document["bufferViews"][accessor["bufferView"]]
+    if view.get("buffer", 0) != 0:
+        raise ValueError("Expected embedded Terabot surface geometry")
+    start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+    positions = [list(struct.unpack_from("<3f", binary, start + i * view.get("byteStride", 12)))
+                 for i in range(accessor["count"])]
+    if len({tuple(point) for point in positions}) != 8:
+        raise ValueError("Expected eight rectangular print-surface corners")
+    midpoint = (lower[1] + upper[1]) / 2
+    for point in positions:
+        point[1] = bottom if point[1] < midpoint else top
+    data = struct.pack(f"<{len(positions) * 3}f", *(value for point in positions for value in point))
+    binary.extend(b"\0" * (-len(binary) % 4))
+    buffer_view = len(document["bufferViews"])
+    document["bufferViews"].append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(data), "target": 34962})
+    binary.extend(data)
+    position_accessor = len(document["accessors"])
+    document["accessors"].append({
+        "bufferView": buffer_view, "componentType": 5126, "count": len(positions), "type": "VEC3",
+        "min": [lower[0], bottom, lower[2]], "max": [upper[0], top, upper[2]],
+    })
+    plate = deepcopy(primitive)
+    plate["attributes"]["POSITION"] = position_accessor
+    plate["material"] = support_primitive["material"]
+    mesh = len(document["meshes"])
+    document["meshes"].append({"name": "Bed support plate", "primitives": [plate]})
+    bed["children"].append(len(document["nodes"]))
+    document["nodes"].append({
+        "name": "BedPlate", "mesh": mesh,
+        "extras": {"approximate": True, "thicknessMm": thickness * 1000,
+                   "basis": "Existing 36-inch surface footprint and support-to-surface gap; no verified plate drawing"},
+    })
+    scene = document["scenes"][document.get("scene", 0)]
+    scene.setdefault("extras", {})["bedPlate"] = (
+        f"Approximate satin-aluminum support plate: 914.4 x 914.4 x {thickness * 1000:.4f} mm; "
+        "fills the existing gap without moving the print surface; mounting details unverified"
+    )
+
+
 def export(source, output, fan_source, deflection=1.0):
     donor = read_donor_fan(fan_source)
     transform = cad.gp_Trsf()
@@ -540,6 +601,7 @@ def export(source, output, fan_source, deflection=1.0):
             {"key": "z", "label": "Z bed", "min": 0, "max": 900},
         ],
     })
+    add_bed_plate(document, binary)
     write_glb(output, document, binary)
 
 

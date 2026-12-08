@@ -1,4 +1,105 @@
-import { Box3, Vector3 } from 'three'
+import { Box3, CanvasTexture, Group, Mesh, MeshBasicMaterial, PlaneGeometry, SRGBColorSpace, Vector3 } from 'three'
+
+const bandHeaters = ['extruder', 'extruder1', 'extruder2']
+
+export function cadHeaterBandAnchors(carriage) {
+  if (carriage?.userData.process !== 'fgf') return []
+  const meshes = carriage.getObjectByName('GBXToolhead')?.children.filter(node =>
+    (node.userData.name ?? node.name) === 'Heater cuffs' && node.isMesh) ?? []
+  if (meshes.length !== 1) throw new Error('FGF temperature labels require one heater-cuff mesh.')
+  const object = meshes[0], geometry = object.geometry
+  const positions = geometry.getAttribute('position'), index = geometry.index
+  if (!positions || (index?.count ?? positions.count) % 3 !== 0) {
+    throw new Error('FGF heater cuffs require triangle geometry.')
+  }
+  const triangles = []
+  const point = new Vector3()
+  for (let i = 0; i < (index?.count ?? positions.count); i += 3) {
+    const bounds = new Box3()
+    for (let j = 0; j < 3; j++) {
+      bounds.expandByPoint(point.fromBufferAttribute(positions, index ? index.getX(i + j) : i + j))
+    }
+    triangles.push(bounds)
+  }
+  triangles.sort((a, b) => a.min.y - b.min.y)
+  const bands = []
+  // Merge occupied triangle spans, not vertex rows on the cylindrical end faces.
+  for (const bounds of triangles) {
+    const previous = bands.at(-1)
+    if (previous && bounds.min.y <= previous.max.y + 0.000001) previous.union(bounds)
+    else bands.push(bounds)
+  }
+  if (bands.length !== bandHeaters.length || bands.some(bounds =>
+    ![...bounds.min.toArray(), ...bounds.max.toArray()].every(Number.isFinite) ||
+    bounds.max.y <= bounds.min.y || bounds.max.z <= bounds.min.z)) {
+    throw new Error('FGF temperature labels require three separate, finite heater bands.')
+  }
+  return bands.map((bounds, i) => ({
+    id: bandHeaters[i], object, local: bounds.getCenter(new Vector3()),
+    radius: (bounds.max.z - bounds.min.z) / 2,
+  }))
+}
+
+export function heaterBandReadings(heaters, available) {
+  return bandHeaters.map((id, i) => {
+    const alias = ['nozzle', 'nozzle_right'][i]
+    const channel = heaters?.[id] ?? (alias ? heaters?.[alias] : undefined)
+    const actual = available && Number.isFinite(channel?.actual) ? channel.actual : null
+    return { id, actual, status: !available ? 'Offline' : actual === null ? 'Unavailable' : 'Live',
+      display: `${actual === null ? '\u2014' : actual.toFixed(1)}\u00b0C` }
+  })
+}
+
+export function createHeaterBandLabels(anchors) {
+  const group = new Group()
+  group.name = 'FGF heater band temperatures'
+  const geometry = new PlaneGeometry(32, 24)
+  const labels = anchors.map(anchor => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 512
+    canvas.height = 256
+    const ink = canvas.getContext('2d')
+    if (!ink) throw new Error('Unable to create FGF heater temperature labels.')
+    ink.textAlign = 'center'
+    ink.textBaseline = 'middle'
+    const texture = new CanvasTexture(canvas)
+    texture.colorSpace = SRGBColorSpace
+    const mount = new Mesh(geometry, new MeshBasicMaterial({
+      map: texture, transparent: true, depthWrite: false, toneMapped: false,
+    }))
+    mount.name = `${anchor.id} heater temperature`
+    mount.raycast = () => {}
+    group.add(mount)
+    return { anchor, mount, canvas, ink, texture, painted: null }
+  })
+  const local = new Vector3(), normal = new Vector3(), facing = new Vector3(0, 0, 1)
+  function update(readings) {
+    for (const label of labels) {
+      const { anchor, mount, canvas, ink, texture } = label
+      const reading = readings.find(item => item.id === anchor.id)
+      if (!reading) throw new Error(`Missing temperature reading for ${anchor.id}.`)
+      local.copy(anchor.local)
+      local.x -= anchor.radius + 0.0007
+      local.z -= 0.004
+      mount.position.copy(anchor.object.localToWorld(local))
+      normal.set(-1, 0, 0).transformDirection(anchor.object.matrixWorld)
+      mount.quaternion.setFromUnitVectors(facing, normal)
+      Object.assign(mount.userData, reading)
+      const painted = `${reading.status}:${reading.display}`
+      if (painted === label.painted) continue
+      ink.clearRect(0, 0, canvas.width, canvas.height)
+      ink.fillStyle = reading.actual === null ? '#999da6' : '#ffd400'
+      ink.font = 'bold 48px monospace'
+      ink.fillText(reading.id, 256, 64)
+      ink.fillStyle = reading.actual === null ? '#999da6' : '#f0f3f5'
+      ink.font = 'bold 96px monospace'
+      ink.fillText(reading.display, 256, 170, 490)
+      texture.needsUpdate = true
+      label.painted = painted
+    }
+  }
+  return { group, update }
+}
 
 export function cadHotendAnchors(carriage) {
   if (carriage.userData.process === 'fgf') {
