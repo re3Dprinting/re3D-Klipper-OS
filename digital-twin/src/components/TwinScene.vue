@@ -319,9 +319,10 @@ function createScene() {
   root.value.prepend(renderer.domElement)
   controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = true
-  controls.minDistance = 400
+  controls.minDistance = 5
   controls.maxDistance = 5500
   controls.maxPolarAngle = Math.PI * 0.75
+  controls.addEventListener('change', syncCameraClipping)
 
   scene.add(new THREE.HemisphereLight('#e5f2ff', '#586376', 2.2))
   const key = new THREE.DirectionalLight('#fff4e3', 2.7)
@@ -330,10 +331,6 @@ function createScene() {
   scene.add(key, grid)
 
   if (isCad.value) {
-    // The orbit controls keep the camera well outside this plane. A tighter
-    // depth range reduces z-fighting on nearly coincident CAD faces.
-    camera.near = 25
-    camera.updateProjectionMatrix()
     const fill = new THREE.DirectionalLight('#e4eeff', 1.3)
     fill.position.set(600, 450, -400)
     scene.add(fill)
@@ -1060,16 +1057,22 @@ function resumePrint() {
 watch([printProgram, isLiveJob], loadPrintProgram)
 watch(printSample, syncPrintSample)
 
+function syncCameraClipping() {
+  const closeup = viewMode.value === 'PRINT' || viewMode.value === 'TOOLHEAD'
+  // Retain overview depth precision while allowing close inspection in every view.
+  const near = isCad.value && !closeup ? Math.max(1, Math.min(25, controls.getDistance() / 20)) : 1
+  if (camera.near === near) return
+  camera.near = near
+  camera.updateProjectionMatrix()
+}
+
 function setView(mode) {
   if (mode === 'PRINT' && (!toolpath || toolpath.bounds.isEmpty())) mode = 'ISO'
   if (mode === 'TOOLHEAD' && !toolFocus) mode = 'ISO'
   viewMode.value = mode
   if (!camera) return
   const directions = { ISO: [0.52, 0.25, 1], FRONT: [0, 0, 1], TOP: [0, 1, 0.001] }
-  const closeup = mode === 'PRINT' || mode === 'TOOLHEAD'
-  controls.minDistance = closeup ? 5 : 400
-  camera.near = isCad.value && !closeup ? 25 : 1
-  camera.updateProjectionMatrix()
+  syncCameraClipping()
   printFocusY = null
   toolFocusWorld = null
   if (mode === 'TOOLHEAD') {

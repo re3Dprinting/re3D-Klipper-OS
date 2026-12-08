@@ -43,6 +43,8 @@ The executable is written to `release/`. `npm run desktop` builds and launches t
 
 The executable extracts its bundled .NET libraries as needed and caches the embedded frontend/models and WebView2 browsing data under the Windows user profile, so first startup can take a moment. It does not install the application. This is an unsigned local build; Windows may show an unknown-publisher warning. Build downloads require internet access; running with WebView2 already installed does not.
 
+Release `.exe` files are not ignored and use Git LFS because they exceed GitHub's 100 MiB regular-file limit. Other generated release files remain ignored. Install Git LFS before adding executables or cloning them; run `git lfs pull` if an existing checkout contains pointer files instead of executable binaries.
+
 ## Production build
 
 ```bash
@@ -92,7 +94,7 @@ When looking down over the build area up close, the toolhead and moving X-axis b
 
 Select **TOOLHEAD** to follow the carriage and see the four original fan rotors and the two filament drive gears. The two front fans share the hotend cooling output. When that output is unavailable, the viewer turns both on at full duty while either nozzle has a positive heating target or either nozzle is above 50 °C. With both targets zero and both nozzles at or below 50 °C they turn off. The two outrigger fans follow the independent part-cooling output.
 
-Resizing the viewport preserves your camera angle, zoom, and focus in every view, including while following the toolhead. Select a camera preset again to reset its framing.
+Resizing the viewport preserves your camera angle, zoom, and focus in every view, including while following the toolhead. ISO, FRONT, TOP, PRINT and TOOLHEAD share the same 5 mm minimum orbit distance. Overview clipping adjusts as you zoom closer, preserving depth precision when zoomed out without cutting off close inspections. Select a camera preset again to reset its framing.
 
 At high speed the original CAD blades blend into a translucent rotational average of their silhouette, avoiding flicker and false backwards motion. The hubs, guards, and screw bosses retain their original geometry. Shaft phase uses measured RPM, or estimated RPM from output and `--fan-rated-rpm HOTEND PART` when a rating is supplied. Without either, output percentage drives an illustrative fast rotation/blur only; telemetry still explicitly says RPM unavailable. A measured stall stops the animation even with nonzero output. There are no overlaid fan arrows. Callout icons remain at readable speeds and preserve their angle when output changes.
 

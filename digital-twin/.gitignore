@@ -2,7 +2,9 @@ node_modules/
 .vite/
 dist/
 desktop-dist/
-release/
+release/**
+!release/**/
+!release/**/*.exe
 desktop/bin/
 desktop/obj/
 .env.local
