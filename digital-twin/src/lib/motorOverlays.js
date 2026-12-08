@@ -1,16 +1,35 @@
 import { CircleGeometry, CurvePath, Group, LineCurve3, Mesh, MeshBasicMaterial, TubeGeometry, Vector3 } from 'three'
 
 export function cadMotorAnchors(model) {
-  // Flat -X casing faces of the [11051] motors, with 1 mm surface clearance.
-  return [
+  // Measured flat -X casing faces, with 1 mm surface clearance.
+  const motors = model.userData.model === 'Terabot' ? [
+    { id: 'x', axis: 'x', group: 'Gantry', position: [88.9130, 808.6495, -47.9807] },
+    { id: 'y-left', axis: 'y', group: 'Frame', position: [152.8130, 635.1475, -17.1342] },
+    { id: 'y-right', axis: 'y', group: 'Frame', position: [152.8130, 635.1475, 1003.7157] },
+    { id: 'z-left', axis: 'z', group: 'Frame', position: [-350.4800, -569.9441, -96.5267] },
+    { id: 'z-right', axis: 'z', group: 'Frame', position: [-350.4800, -569.9441, 1083.1083] },
+  ] : model.userData.model === 'GB4 XLT' ? [
+    { id: 'x', axis: 'x', group: 'Gantry', position: [478.8729, 851.9514, -923.6414] },
+    { id: 'y-left', axis: 'y', group: 'Frame', position: [747.9579, 811.2313, -913.1314] },
+    { id: 'y-right', axis: 'y', group: 'Frame', position: [747.9588, 811.2313, -213.8414] },
+    { id: 'z-left', axis: 'z', group: 'Frame', position: [322.8334, -258.9687, -963.0414] },
+    { id: 'z-right', axis: 'z', group: 'Frame', position: [322.9296, -258.9687, -163.8414] },
+  ] : [
     { id: 'x', axis: 'x', group: 'Gantry', position: [-99.8748, 432.2091, -775.6624] },
     { id: 'y-left', axis: 'y', group: 'Frame', position: [309.4402, 391.4891, -765.1524] },
     { id: 'y-right', axis: 'y', group: 'Frame', position: [309.4402, 391.4890, -65.8622] },
     { id: 'z-left', axis: 'z', group: 'Frame', position: [-39.0213, -373.1109, -815.1524] },
     { id: 'z-right', axis: 'z', group: 'Frame', position: [-38.6318, -373.1109, -15.9524] },
-  ].flatMap(({ group, position, ...motor }) => {
+  ]
+  const positions = model.userData.motorPositions
+  if (positions !== undefined && (!positions || typeof positions !== 'object' || Array.isArray(positions) ||
+      Object.entries(positions).some(([id, point]) => !motors.some(motor => motor.id === id) ||
+        !Array.isArray(point) || point.length !== 3 || !point.every(Number.isFinite)))) {
+    throw new Error('Invalid CAD motor casing positions.')
+  }
+  return motors.flatMap(({ group, position, ...motor }) => {
     const object = model.children.find(node => node.name === group)
-    return object ? [{ ...motor, object, local: new Vector3(...position).multiplyScalar(0.001),
+    return object ? [{ ...motor, object, local: new Vector3(...(positions?.[motor.id] ?? position)).multiplyScalar(0.001),
       normal: new Vector3(-1, 0, 0) }] : []
   })
 }

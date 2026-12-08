@@ -5,12 +5,11 @@
     @pointerleave="clearThermalHover"
     @pointercancel.capture="cancelTargetDrag" @lostpointercapture.capture="cancelTargetDrag"
     @keydown="onTargetKey">
-    <div class="scene-label top-left">{{ cadFile ? cadFile.name : cadUrl ? 'GIGABOT 4 REGULAR' : 'ILLUSTRATIVE MODEL' }} <span v-if="!isCad" class="muted">/ {{ modelName }}</span>
+    <div class="scene-label top-left">{{ cadFile ? cadFile.name : cadUrl ? cadLabel : 'ILLUSTRATIVE MODEL' }} <span v-if="!isCad" class="muted">/ {{ modelName }}</span>
       <span v-if="enabled && !webglUnavailable" class="scene-frame-rate" title="Rendered frames per second">{{ frameRate ?? '—' }} FPS</span>
     </div>
     <div v-if="!isCad" class="scene-label top-right">{{ volume.x }} × {{ volume.y }} × {{ volume.z }} mm</div>
     <div v-if="!isCad" class="scene-label bottom-left"><span class="label-heading">X</span> {{ position.x.toFixed(1) }} <span class="label-heading">Y</span> {{ position.y.toFixed(1) }} <span class="label-heading">Z</span> {{ position.z.toFixed(1) }} <span class="muted">mm</span></div>
-    <div class="scene-label bottom-right">DRAG TO ORBIT · SCROLL TO ZOOM</div>
     <div v-if="!program && hasCadMotion && (isLiveJob || (cadUrl && followTelemetry)) && !telemetryPose" class="scene-label cad-follow-status" role="status">{{ cadFollowMessage }}</div>
     <div v-if="!program && enabled && !webglUnavailable" class="thermal-overlays">
       <svg class="thermal-leaders" width="100%" height="100%" aria-hidden="true">
@@ -28,9 +27,11 @@
         <div class="callout-fans">
           <div v-for="fan in fanStates" :key="fan.id">
             <span class="callout-fan-label">
-              <span class="fan-indicator" :class="{ running: fan.running, unknown: fan.speed === null && fan.rpm === null }"
-                :style="{ '--fan-period': fan.period }" role="img" :aria-label="`${fan.label}: ${fan.detail}`">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><g class="fan-rotor">
+              <span class="fan-indicator" :class="{ running: fan.running, unknown: fan.speed === null && fan.rpm === null,
+                'motion-on': animateFans === true, 'motion-off': animateFans === false }"
+                role="img" :aria-label="`${fan.label}: ${fan.detail}`">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><g class="fan-rotor"
+                  @vue:mounted="syncFanIcon($event.el, fan.period)" @vue:updated="syncFanIcon($event.el, fan.period)">
                   <path v-for="angle in [0,120,240]" :key="angle" :transform="`rotate(${angle} 12 12)`"
                     d="M12 10 C8 7 9 2 13 3 C18 4 17 9 13 11 Z"/>
                   <circle cx="12" cy="12" r="2"/>
@@ -40,7 +41,6 @@
             </span>
             <b :title="fan.detail">{{ fan.display }}</b>
           </div>
-          <small>Shared outputs. Estimated RPM uses the fan rating and PWM.</small>
         </div>
       </div>
     </div>
@@ -52,8 +52,16 @@
     <div v-else-if="isCad && !cadReady" class="scene-disabled" role="status">{{ cadError || 'Loading CAD...' }}</div>
     <div v-else-if="!enabled" class="scene-disabled">3D visualization paused to conserve resources</div>
   </div>
+    <div v-if="printLegend.length && cadReady && !playbackModelError" class="print-legend" role="group"
+      aria-label="Print layer colors" title="Earlier layers are gray. The current layer is red.">
+      <span class="print-legend-title">Print layers</span>
+      <span v-for="feature in printLegend" :key="feature.id" class="print-legend-item">
+        <i :style="{ backgroundColor: feature.color }" aria-hidden="true"></i>{{ feature.label }}
+      </span>
+    </div>
     <p v-if="printProgram && cadReady && playbackModelError" class="cad-motion" role="status">{{ playbackModelError }}</p>
-    <div v-if="!program && !isLiveJob && hasCadMotion && cadUrl" class="cad-motion" role="group" aria-label="CAD motion source">
+    <p v-if="cadReady && fgfPreview" class="cad-motion" role="status">Approximate FGF preview · Z 0–{{ Math.floor(fgfMaxHeight) }} mm</p>
+    <div v-if="!offlineSimulation && !program && !isLiveJob && hasCadMotion && cadUrl" class="cad-motion" role="group" aria-label="CAD motion source">
       <label class="cad-follow"><input v-model="followTelemetry" type="checkbox" :disabled="Boolean(previewReturnPose)"> Follow telemetry</label>
       <p v-if="(followTelemetry || previewReturnPose) && cadMotionError" role="status">{{ cadMotionError }}</p>
     </div>
@@ -64,16 +72,14 @@
       <p v-if="stopStatus" role="alert">{{ stopStatus }}</p>
       <p v-if="jogStatus" role="status">{{ jogStatus }}</p>
       <details class="motion-details">
-      <summary>Motion details &amp; warnings</summary>
-      <p>Motor housing symbols: green home = homed and enabled; yellow power = enabled, not homed; grey crossed power = disabled; ? = unavailable or mixed driver states. Paired Y/Z motors show the shared axis state, not an independently verified left/right driver assignment.</p>
-      <p>Reported motor axes: {{ motorStates.map(motor => `${motor.axis.toUpperCase()}: ${motor.label}`).join('; ') }}</p>
+      <summary>Motion details</summary>
+      <p>Motors: {{ motorStates.map(motor => `${motor.axis.toUpperCase()}: ${motor.label}`).join('; ') }}</p>
       <p v-if="jogCommissioning && !isLiveJob">Two-point commissioning: mapping has not been independently verified. No per-move distance cap; XY travel limits still apply. Speed {{ jogSpeed }} mm/s. Stay at the printer with the physical stop accessible.</p>
       <p v-if="previewReturnPose && followTelemetry">Live model tracking paused during XY preview. Telemetry readings remain live.</p>
       <p v-else-if="isLiveJob || (followTelemetry && telemetryPose)">{{ cadFollowMessage }}</p>
-      <p v-if="!isLiveJob && followTelemetry && telemetryPose">Normal model playback buffers about 0.4 s to smooth telemetry timing. Numeric readings remain current. Physical drag-to-move and reduced-motion mode bypass the buffer.</p>
       <p v-if="previewTarget && jogPending" role="status">XY move in progress. Dragging is locked until completion. Disabling drag-to-move does not stop the current move; use emergency stop if needed.</p>
       <p v-else-if="previewTarget && jogPoints" role="status">Physical drag-to-move armed at {{ jogSpeed }} mm/s: releasing the dragged target requests an XY move immediately. It stays armed after successful moves until you disable it. Verify clearance before dragging. Arrow keys then Enter also request movement.</p>
-      <p v-else-if="previewTarget">Drag and release to move the model only. With the canvas focused, use the arrow keys and press Enter to apply.</p>
+      <p v-else-if="previewTarget">Model preview only. Drag, or use arrow keys and Enter.</p>
       <p v-if="previewTarget" aria-live="off">Preview offsets: X {{ previewTarget.x.toFixed(1) }}, Y {{ previewTarget.y.toFixed(1) }} mm. Z unchanged.</p>
       <p v-if="previewReturnPose" role="status">Model at X {{ cadPose.x.toFixed(1) }}, Y {{ cadPose.y.toFixed(1) }} mm. Clear the target to {{ followTelemetry ? 'resume live tracking' : 'restore the manual pose' }}.</p>
       <p v-if="estimatedPrinterXY">Estimated printer target: X {{ estimatedPrinterXY.x.toFixed(1) }}, Y {{ estimatedPrinterXY.y.toFixed(1) }} mm. Not calibrated or sent.</p>
@@ -85,7 +91,6 @@
       </details>
     </div>
     <div v-if="!program && !isLiveJob && hasCadMotion && !followTelemetry && !previewReturnPose" class="cad-motion" role="group" aria-label="Manual CAD motion">
-      <details class="motion-details"><summary>Manual preview details</summary><p>Manual offsets from CAD pose · preview only. {{ hasCadChains ? 'Chains follow motion; belts stay static.' : 'Belts and chains stay static.' }}</p></details>
       <label v-for="axis in manualCadAxes" :key="axis.key">
         <span>{{ axis.label }}: {{ Number(cadPose[axis.key].toFixed(1)) }} mm</span>
         <input v-model.number="cadPose[axis.key]" type="range" :aria-label="axis.label"
@@ -105,13 +110,16 @@ import { createGigabot4, mapGigabot4Position } from '../lib/gigabot4.js'
 import { createCadCableChain } from '../lib/cadCableChain.js'
 import { cadAxes, createCadMotionBuffer, estimatePrinterXY, mapCadPose, mapCalibratedXY, mapLiveCadPose, offsetCadPreviewTarget } from '../lib/cadMotion.js'
 import { cadHotendAnchors, fanReadings, hoveredThermalPart, layoutThermalCallouts, thermalReadings } from '../lib/thermalOverlays.js'
-import { createCadFans, createFanRotations } from '../lib/fanRotations.js'
+import { createCadFans } from '../lib/fanRotations.js'
 import { createExtruderGears } from '../lib/extruderGears.js'
+import { createFrontBarFade } from '../lib/frontBarFade.js'
+import { createBedNutcups } from '../lib/bedNutcups.js'
+import { createOverheadFade } from '../lib/overheadFade.js'
 import { createLiveExtruderDrive, playbackDriveAngles } from '../lib/extruderDrive.js'
 import { sampleHotendCooling, samplePartCooling, samplePlayback } from '../lib/gcodePlayback.js'
 import { createRenderResolution } from '../lib/renderResolution.js'
 import { createFrameRateMeter } from '../lib/frameRate.js'
-import { cadPrintPose, createPlateFrame, createPrintToolpath } from '../lib/twinToolpath.js'
+import { cadPrintPose, cadPrintProgramError, createPlateFrame, createPrintToolpath, printLayerColors } from '../lib/twinToolpath.js'
 import { cadMotorAnchors, createMotorIndicators, motorReadings } from '../lib/motorOverlays.js'
 
 const emit = defineEmits(['playback-ready'])
@@ -119,6 +127,7 @@ const props = defineProps({
   position: { type: Object, default: null },
   program: { type: Object, default: null },
   simulationTime: { type: Number, default: 0 },
+  playbackRate: { type: Number, default: 0 },
   liveJob: { type: Boolean, default: false },
   liveState: { type: String, default: 'printing' },
   liveProgram: { type: Object, default: null },
@@ -140,8 +149,10 @@ const props = defineProps({
   motors: { type: Object, default: () => ({}) },
   activeExtruder: { type: String, default: null },
   telemetryAvailable: { type: Boolean, default: false },
+  offlineSimulation: { type: Boolean, default: false },
   cadFile: { type: File, default: null },
   cadUrl: { type: String, default: '' },
+  cadLabel: { type: String, default: 'GIGABOT 4 REGULAR' },
   cadTelemetryStatus: { type: String, default: 'waiting' },
   cadAxisMinimum: { type: Object, default: null },
   cadAxisMaximum: { type: Object, default: null },
@@ -166,7 +177,18 @@ const thermalLayout = ref([])
 const motorStates = computed(() => motorReadings(props.motors, props.telemetryAvailable))
 let motorIndicators
 const fanStates = computed(() => fanReadings(props.fans, props.telemetryAvailable, props.heaters))
+const fanIconPeriods = new WeakMap()
+function syncFanIcon(element, period) {
+  if (fanIconPeriods.get(element) === period) return
+  const spin = element.getAnimations?.()[0]
+  // Retiming the existing CSS animation keeps its phase when output changes.
+  if (spin?.updatePlaybackRate) {
+    spin.updatePlaybackRate(1 / parseFloat(period))
+    fanIconPeriods.set(element, period)
+  }
+}
 const thermalCards = computed(() => {
+  if (fgfPreview.value) return []
   const readings = thermalReadings(props.heaters, props.activeExtruder, props.telemetryAvailable)
   return thermalLayout.value.map((card) => ({ ...card, ...readings.find((reading) => reading.id === card.id) }))
 })
@@ -174,7 +196,6 @@ let thermalAnchors = []
 let thermalModel, hoverPointer, hoverFrame = null
 const hoverRay = new THREE.Raycaster()
 const hasCadMotion = ref(false)
-const hasCadChains = ref(false)
 const cadMotionError = ref('')
 const previewTarget = ref(null)
 const previewReturnPose = ref(null)
@@ -182,34 +203,48 @@ const jogPending = ref(false)
 const jogStatus = ref('')
 const stopStatus = ref('')
 const importedGap = ref(null)
-const manualCadAxes = computed(() => importedGap.value === null ? cadAxes : cadAxes.map((axis) =>
+const fgfPreview = ref(false)
+const cadPreviewAxes = ref(cadAxes)
+const fgfMaxHeight = computed(() => importedGap.value + cadPreviewAxes.value[2].max)
+const manualCadAxes = computed(() => importedGap.value === null ? cadPreviewAxes.value : cadPreviewAxes.value.map((axis) =>
   axis.key === 'z' ? { ...axis, min: Math.ceil(-importedGap.value) } : axis))
-const zeroCadPose = () => ({ x: 0, y: 0, z: 0 })
+const zeroCadPose = () => ({ x: 0, y: 0,
+  z: fgfPreview.value && importedGap.value !== null ? Math.max(0, Math.ceil(-importedGap.value) + 20) : 0 })
 const cadPose = ref(zeroCadPose())
 const confirmedTarget = computed(() => previewReturnPose.value
   ? mapCalibratedXY(cadPose.value, props.jogPoints, true) : null)
-const followTelemetry = ref(Boolean(props.cadUrl))
+const followTelemetry = ref(Boolean(props.cadUrl) && !props.offlineSimulation)
 const estimatedPrinterXY = computed(() => previewTarget.value && props.cadTelemetryStatus === 'approximate-live'
-  ? estimatePrinterXY(previewTarget.value, props.cadAxisMinimum, props.cadAxisMaximum) : null)
+  ? estimatePrinterXY(previewTarget.value, props.cadAxisMinimum, props.cadAxisMaximum, cadPreviewAxes.value) : null)
 const telemetryPose = computed(() => {
+  if (fgfPreview.value && (props.activeExtruder === 'extruder1' || playbackModelError.value)) return null
   if (isLiveJob.value) {
     const position = props.livePosition
     const tool = { extruder: 0, extruder1: 1 }[props.activeExtruder]
     if (!props.telemetryAvailable || !cadReady.value || !cadPrintNozzles || !Number.isInteger(tool) ||
         !position || ![position.x, position.y, position.z].every(Number.isFinite)) return null
-    return cadPrintPose(position, tool, cadPrintOrigin, cadPrintNozzles)
+    if (fgfPreview.value && !cadPrintNozzles[tool]) return null
+    const pose = cadPrintPose(position, tool, cadPrintOrigin, cadPrintNozzles)
+    return fgfPoseAllowed(pose) ? pose : null
   }
-  if (props.cadTelemetryStatus === 'simulated') return mapCadPose(props.position, props.volume)
+  if (props.cadTelemetryStatus === 'simulated') return fgfPreview.value ? liveCadPose(props.position)
+    : mapCadPose(props.position, props.volume, undefined, cadPreviewAxes.value)
   if (props.cadTelemetryStatus === 'approximate-live') return liveCadPose(props.position)
   return null
 })
 function liveCadPose(position) {
-  const pose = mapLiveCadPose(position, props.cadAxisMaximum, props.cadAxisMinimum, importedGap.value)
-  if (!pose) return null
-  const xy = mapCalibratedXY(position, props.jogPoints, false)
+  const pose = mapLiveCadPose(position, props.cadAxisMaximum, props.cadAxisMinimum, importedGap.value, cadPreviewAxes.value, fgfPreview.value)
+  if (!pose || !fgfPoseAllowed(pose)) return null
+  const xy = fgfPreview.value ? null : mapCalibratedXY(position, props.jogPoints, false)
   return xy ? { ...pose, ...xy } : pose
 }
+function fgfPoseAllowed(pose) {
+  return !fgfPreview.value || (pose && Number.isFinite(importedGap.value) &&
+    Number.isFinite(pose.z) && pose.z + importedGap.value >= -0.0001 &&
+    pose.z <= cadPreviewAxes.value[2].max + 0.0001)
+}
 const cadFollowMessage = computed(() => {
+  if (fgfPreview.value && !telemetryPose.value) return `Preview held: T0 + live position within Z 0–${Math.floor(fgfMaxHeight.value)} mm required.`
   if (isLiveJob.value) return telemetryPose.value
     ? 'The active nozzle follows the reported printer position.'
     : 'Waiting for current, homed toolhead and active extruder readings. Holding pose.'
@@ -236,7 +271,10 @@ const maxTrailPoints = 95
 const trail = new Float32Array(maxTrailPoints * 3)
 let renderer, scene, camera, controls, machine, observer, trailLine, trailAttribute
 let frame = null
-let fanAnimation, fanIndicators, playbackFans = [], extruderGears
+let fanAnimation, extruderGears
+let frontBarFade, frontBarFading = false
+let bedNutcups
+let overheadFade, overheadFading = false
 let fansTurning = false, gearsTurning = false, reducedMotion, renderResolution
 const driveMotion = createLiveExtruderDrive()
 let cadFrame = null, cadAnimating = false, redrawRequested = false, drawingCad = false
@@ -246,12 +284,13 @@ let lastFrame = 0
 let trailCount = 0
 let target, display
 let plateFrame, cadPrintOrigin, cadPrintNozzles, toolpath
-let toolpathProgram, revealedSample
+let toolpathProgram, revealedSample, toolpathBuilding = false
 let simulationAdvancedAt = -Infinity
 let printFocusY = null
 let toolFocus, toolFocusWorld
 const nextToolFocus = new THREE.Vector3()
 const printProgram = computed(() => props.program ?? props.liveProgram)
+const printLegend = computed(() => printProgram.value ? printLayerColors : [])
 const printSample = computed(() => props.program ? samplePlayback(props.program, props.simulationTime) : props.liveSample)
 const cameraViews = computed(() => ['ISO', 'FRONT', 'TOP', ...(printProgram.value ? ['PRINT'] : []),
   ...(hasCadMotion.value ? ['TOOLHEAD'] : [])])
@@ -356,11 +395,22 @@ async function loadCad(grid) {
       return
     }
     if (!['Frame', 'Gantry', 'Bed'].every((name) => model.children.some((node) => node.name === name))) {
-      throw new Error('Expected a Gigabot CAD export with Frame, Gantry, and Bed groups.')
+      throw new Error('Expected a printer CAD export with Frame, Gantry, and Bed groups.')
     }
     const gantry = model.children.find((node) => node.name === 'Gantry')
     const bed = model.children.find((node) => node.name === 'Bed')
     const carriage = gantry.children.find((node) => node.name === 'Carriage')
+    fgfPreview.value = model.userData.process === 'fgf'
+    if (fgfPreview.value && carriage?.userData.process !== 'fgf') throw new Error('FGF model requires an FGF carriage.')
+    if (model.userData.manualAxes !== undefined) {
+      const axes = model.userData.manualAxes
+      if (!Array.isArray(axes) || axes.length !== 3 || axes.some((axis, i) =>
+        axis?.key !== cadAxes[i].key || typeof axis.label !== 'string' ||
+        !Number.isFinite(axis.min) || !Number.isFinite(axis.max) || axis.min >= axis.max)) {
+        throw new Error('Invalid manual preview axis limits.')
+      }
+      cadPreviewAxes.value = axes
+    }
     model.updateMatrixWorld(true)
     if (carriage) {
       thermalAnchors = cadHotendAnchors(carriage).map((local, i) =>
@@ -368,24 +418,30 @@ async function loadCad(grid) {
     }
     if (carriage) {
       const frame = model.children.find((node) => node.name === 'Frame')
-      const chains = ['ChainX', 'ChainY', 'ChainZ'].map((name, i) =>
+      const chainNames = ['ChainX', 'ChainY', 'ChainZ']
+      const chains = chainNames.map((name, i) =>
         (i === 0 ? gantry : frame).children.find((node) => node.name === name))
-      if (chains.some(Boolean) && !chains.every(Boolean)) throw new Error('Incomplete cable chain groups.')
+      const expectedChains = model.userData.cableChains ?? chainNames
+      if (!Array.isArray(expectedChains) || expectedChains.some(name => !chainNames.includes(name)) ||
+          (chains.some(Boolean) || model.userData.cableChains !== undefined) &&
+          chains.some((chain, i) => Boolean(chain) !== expectedChains.includes(chainNames[i]))) {
+        throw new Error('Incomplete cable chain groups.')
+      }
       model.updateMatrixWorld(true)
       if (props.cadUrl) {
         const surface = bed.children.find((node) => (node.userData.name ?? node.name) === 'Build surface')
         if (surface) {
-          const nozzleHeight = new THREE.Box3().setFromObject(carriage, true).min.y
+          const nozzleHeight = fgfPreview.value ? carriage.localToWorld(thermalAnchors[0].local.clone()).y
+            : new THREE.Box3().setFromObject(carriage, true).min.y
           const surfaceHeight = new THREE.Box3().setFromObject(surface, true).max.y
           const gap = (nozzleHeight - surfaceHeight) * 1000
-          if (Number.isFinite(gap) && gap > 0) importedGap.value = gap
+          if (Number.isFinite(gap) && (gap > 0 || fgfPreview.value)) importedGap.value = gap
         }
       }
-      const moveChains = chains.every(Boolean) ? chains.map(createCadCableChain) : null
+      const moveChains = chains.some(Boolean) ? chains.map(chain => chain ? createCadCableChain(chain) : null) : null
       cadMotion = { gantry, bed, carriage, moveChains, origin: {
         gantry: gantry.position.x, bed: bed.position.y, carriage: carriage.position.z,
       } }
-      hasCadChains.value = Boolean(moveChains)
     }
     model.rotation.y = Math.PI / 2
     model.scale.setScalar(1000)
@@ -401,26 +457,28 @@ async function loadCad(grid) {
     const bounds = surface ? new THREE.Box3().setFromObject(surface, true) : null
     if (!carriage) playbackModelError.value = 'G-code playback requires a Carriage group inside Gantry in this CAD export.'
     else if (!bounds || bounds.isEmpty()) playbackModelError.value = 'G-code playback requires a Build surface mesh in the Bed group of this CAD export.'
-    else if (thermalAnchors.length !== 2) playbackModelError.value = 'G-code playback requires both nozzle tips in the Carriage group. Open the original GB4 export with its FFF toolhead.'
+    else if (thermalAnchors.length !== (fgfPreview.value ? 1 : 2)) playbackModelError.value = 'G-code playback requires the matching nozzle tips in the Carriage group.'
     else {
       const center = bounds.getCenter(new THREE.Vector3())
       // The usable XY rectangle is centered on the physical build surface.
       // Store the neutral tip positions before telemetry articulates the model.
       cadPrintOrigin = new THREE.Vector3(center.x - props.volume.x / 2, bounds.max.y, center.z + props.volume.y / 2)
       const nozzleHeight = new THREE.Box3().setFromObject(carriage, true).min.y
-      cadPrintNozzles = thermalAnchors.map(({ object, local }) => object.localToWorld(local.clone()).setY(nozzleHeight))
+      cadPrintNozzles = thermalAnchors.map(({ object, local }) => {
+        const point = object.localToWorld(local.clone())
+        return fgfPreview.value ? point : point.setY(nozzleHeight)
+      })
       plateFrame = createPlateFrame(bed, cadPrintOrigin)
     }
     thermalModel = model
+    frontBarFade = createFrontBarFade(model)
+    bedNutcups = createBedNutcups(model)
     motorIndicators = createMotorIndicators(props.cadUrl ? cadMotorAnchors(model) : [])
     scene.add(motorIndicators.group)
     syncMotorIndicators()
     fanAnimation = createCadFans(cadMotion?.carriage)
-    if (fanAnimation.rotors.length) {
-      fanIndicators = createFanRotations(fanAnimation.rotors)
-      scene.add(fanIndicators.group)
-    }
     extruderGears = createExtruderGears(cadMotion?.carriage)
+    overheadFade = createOverheadFade(gantry, surface)
     if (carriage) {
       const focusBounds = new THREE.Box3()
       for (const { mount } of fanAnimation.rotors) focusBounds.expandByPoint(mount.getWorldPosition(nextToolFocus))
@@ -429,11 +487,16 @@ async function loadCad(grid) {
         const gear = carriage.getObjectByName(name)
         if (gear) focusBounds.expandByPoint(gear.getWorldPosition(nextToolFocus))
       }
-      if (focusBounds.isEmpty()) focusBounds.setFromObject(carriage)
+      if (fgfPreview.value) focusBounds.setFromObject(carriage.getObjectByName('GBXToolhead') ?? carriage)
+      else if (focusBounds.isEmpty()) focusBounds.setFromObject(carriage)
       toolFocus = focusBounds.getBoundingSphere(new THREE.Sphere())
       carriage.worldToLocal(toolFocus.center)
     }
     syncFanAnimation()
+    if (fgfPreview.value) {
+      cadPose.value = zeroCadPose()
+      applyCadPose(cadPose.value)
+    }
     hasCadMotion.value = Boolean(cadMotion)
     cadReady.value = true
     setView(viewMode.value)
@@ -455,10 +518,10 @@ async function readCad() {
   }
   cadLoad = new AbortController()
   const response = await fetch(props.cadUrl, { mode: 'same-origin', redirect: 'error', signal: cadLoad.signal })
-  if (!response.ok) throw new Error(`GB4 model request failed (HTTP ${response.status}).`)
-  if (Number(response.headers.get('content-length')) > maxBytes) throw new Error('GB4 CAD exceeds 64 MB.')
+  if (!response.ok) throw new Error(`Printer model request failed (HTTP ${response.status}).`)
+  if (Number(response.headers.get('content-length')) > maxBytes) throw new Error('Printer CAD exceeds 64 MB.')
   const data = await response.arrayBuffer()
-  if (data.byteLength > maxBytes) throw new Error('GB4 CAD exceeds 64 MB.')
+  if (data.byteLength > maxBytes) throw new Error('Printer CAD exceeds 64 MB.')
   return data
 }
 
@@ -569,10 +632,13 @@ function applyDrive(now) {
 function syncFanAnimation() {
   if (!fanAnimation) return
   const now = performance.now()
-  if (fanIndicators && (!props.enabled || document.hidden)) fanIndicators.group.visible = false
-  const live = !disposed && props.enabled && !document.hidden && !props.program
-  fansTurning = live && fanMotionEnabled() && fanAnimation.rotors.length > 0 && fanStates.value.some(({ running }) => running)
-  if (!fansTurning) fanAnimation.stop()
+  const visible = !disposed && props.enabled && !document.hidden
+  const live = visible && !props.program
+  const animate = visible && fanMotionEnabled()
+  fansTurning = animate && !props.program && fanAnimation.rotors.length > 0 && fanStates.value.some(({ running }) => running)
+  if (!fansTurning && !(animate && props.program && props.playbackRate > 0)) {
+    fanAnimation.stop()
+  }
   const drive = live && !reducedMotion.matches && props.telemetryAvailable ? props.driveSample : null
   if (drive) {
     const tool = { extruder: 0, extruder1: 1 }[drive.tool]
@@ -595,12 +661,9 @@ function applyPlaybackRotations(sample) {
   const part = samplePartCooling(props.program, props.simulationTime)
   const hotend = sampleHotendCooling(props.program, props.simulationTime)
   if (fanMotionEnabled()) {
-    fanAnimation?.setPlayback(part.dutySeconds, props.partFanRatedRpm, hotend.dutySeconds, props.hotendFanRatedRpm)
+    fanAnimation?.setPlayback(part.dutySeconds, props.partFanRatedRpm, hotend.dutySeconds, props.hotendFanRatedRpm,
+      part.speed, hotend.speed, props.playbackRate)
   }
-  playbackFans = [
-    { id: 'part_cooling', speed: part.speed, running: part.speed > 0 },
-    { id: 'hotend_cooling', speed: hotend.speed, running: hotend.speed > 0 },
-  ]
   extruderGears?.setAngles(...playbackDriveAngles(props.program, sample, props.driveMmPerRev))
 }
 
@@ -608,7 +671,7 @@ function fanMotionEnabled() {
   return props.animateFans ?? !reducedMotion.matches
 }
 
-watch([fanStates, () => props.driveSample, () => props.driveMmPerRev, () => props.program, () => props.enabled,
+watch([fanStates, () => props.driveSample, () => props.driveMmPerRev, () => props.program, () => props.playbackRate, () => props.enabled,
   () => props.animateFans], syncFanAnimation)
 
 function togglePreviewTarget() {
@@ -682,7 +745,7 @@ function moveTargetDrag(event) {
   const point = intersectTargetPlane(event)
   if (point) {
     const { pose, start } = targetDrag
-    setTargetPreview(offsetCadPreviewTarget(pose, point.x - start.x, start.z - point.z))
+    setTargetPreview(offsetCadPreviewTarget(pose, point.x - start.x, start.z - point.z, cadPreviewAxes.value))
   }
 }
 
@@ -803,13 +866,17 @@ function onTargetKey(event) {
   if (!delta) return
   event.preventDefault()
   targetEdited = true
-  setTargetPreview(offsetCadPreviewTarget(previewTarget.value, ...delta))
+  setTargetPreview(offsetCadPreviewTarget(previewTarget.value, ...delta, cadPreviewAxes.value))
 }
 
 let lastChainUpdate = -Infinity
 const chainDisplacement = new THREE.Vector3()
 function applyCadPose({ x, y, z }) {
   if (!cadMotion) return
+  if (!fgfPoseAllowed({ z })) {
+    cadMotionError.value = 'FGF preview pose exceeds the reduced Z clearance. Holding pose.'
+    return
+  }
   const { gantry, bed, carriage, moveChains, origin } = cadMotion
   // The GLB is in meters: local +Z is screen right, +X is rearward, and -Y lowers the bed.
   carriage.position.z = origin.carriage + x / 1000
@@ -833,9 +900,9 @@ function applyCadPose({ x, y, z }) {
   if (moveChains && (!isLiveJob.value || !cadAnimating || now - lastChainUpdate >= 50)) {
     lastChainUpdate = now
     try {
-      moveChains[0](chainDisplacement.set(0, 0, x / 1000))
-      moveChains[1](chainDisplacement.set(y / 1000, 0, 0))
-      moveChains[2](chainDisplacement.set(0, -z / 1000, 0))
+      moveChains[0]?.(chainDisplacement.set(0, 0, x / 1000))
+      moveChains[1]?.(chainDisplacement.set(y / 1000, 0, 0))
+      moveChains[2]?.(chainDisplacement.set(0, -z / 1000, 0))
       cadMotionError.value = ''
     } catch (error) {
       cadMotionError.value = error.message
@@ -871,26 +938,25 @@ function drawCad(now) {
   cadFrame = null
   if (disposed || !cadReady.value || !props.enabled || document.hidden) return
   const moving = cadAnimating
-  if (moving || redrawRequested || fansTurning || gearsTurning) {
+  if (moving || redrawRequested || fansTurning || gearsTurning || frontBarFading || overheadFading || toolpathBuilding) {
     drawingCad = true
     redrawRequested = false
     if (moving) stepCadMotion(now)
     if (fansTurning) fanAnimation.update(fanStates.value, now / 1000)
-    if (fanIndicators) {
-      const seconds = props.program ? props.simulationTime : now / 1000
-      fanIndicators.update(props.program ? playbackFans : fanStates.value, fanMotionEnabled() ? seconds : 0)
-    }
     if (gearsTurning) applyDrive(now)
     if (motorIndicators?.group.visible) motorIndicators.update(motorStates.value)
-    const ratio = renderResolution.observe(now, moving || fansTurning || gearsTurning || Boolean(props.program && now - simulationAdvancedAt < 100))
+    frontBarFading = frontBarFade.update(camera, controls.target, now, reducedMotion.matches)
+    overheadFading = overheadFade.update(camera, controls.target, now, reducedMotion.matches)
+    const inspectPrint = viewMode.value === 'PRINT'
+    const ratio = renderResolution.observe(now, moving || fansTurning || gearsTurning || Boolean(props.program && now - simulationAdvancedAt < 100), inspectPrint)
     if (ratio !== null) renderer.setPixelRatio(ratio)
-    toolpath?.updateView(camera, renderer.domElement.height)
-    renderer.render(scene, camera)
+    toolpathBuilding = toolpath?.updateView(camera, renderer.domElement.height, inspectPrint) ?? false
+    overheadFade.render(renderer, scene, camera)
     frameMeter.drawn(performance.now())
     updateThermalOverlays(now)
     drawingCad = false
   }
-  if (cadAnimating || fansTurning || gearsTurning) scheduleCadFrame()
+  if (cadAnimating || fansTurning || gearsTurning || frontBarFading || overheadFading || toolpathBuilding) scheduleCadFrame()
 }
 
 function syncMotorIndicators() {
@@ -904,7 +970,7 @@ watch([motorStates, () => props.enabled, () => props.program], syncMotorIndicato
 const hoverCenter = new THREE.Vector3()
 let lastThermalPick = -Infinity
 function updateThermalOverlays(now = performance.now(), pointerMoved = false) {
-  if (!hoverPointer || !thermalModel || !props.enabled || props.program) return
+  if (fgfPreview.value || !hoverPointer || !thermalModel || !props.enabled || props.program) return
   if ((!pointerMoved || cadAnimating) && now - lastThermalPick < 100) return
   lastThermalPick = now
   hoverRay.setFromCamera(hoverPointer, camera)
@@ -930,12 +996,17 @@ function loadPrintProgram() {
   toolpath?.dispose()
   toolpath = null
   toolpathProgram = null
+  toolpathBuilding = false
   revealedSample = null
   const activeProgram = printProgram.value
+  if (fgfPreview.value && plateFrame) {
+    playbackModelError.value = activeProgram
+      ? cadPrintProgramError(activeProgram, cadPrintNozzles.length, fgfMaxHeight.value) : ''
+  }
   clearTrail()
   if ((props.program || isLiveJob.value) && previewTarget.value) togglePreviewTarget()
   if (props.program) {
-    emit('playback-ready', Boolean(plateFrame))
+    emit('playback-ready', Boolean(plateFrame) && !playbackModelError.value)
     stopCadFrames()
     cadTarget = null
     clearThermalHover()
@@ -947,7 +1018,7 @@ function loadPrintProgram() {
       target = mapGigabot4Position(props.position, props.volume, machine.nozzleHeight)
     }
   }
-  if (!activeProgram || !plateFrame) {
+  if (!activeProgram || !plateFrame || playbackModelError.value) {
     if (viewMode.value === 'PRINT') setView('ISO')
     return
   }
@@ -1072,7 +1143,6 @@ function resize() {
   if (camera.aspect !== aspect) {
     camera.aspect = aspect
     camera.updateProjectionMatrix()
-    setView(viewMode.value)
   }
   renderer.setSize(width, height, false)
   renderer.domElement.style.width = `${width}px`
@@ -1172,7 +1242,10 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', syncMotorIndicators)
   observer?.disconnect()
   controls?.dispose()
+  overheadFade?.dispose()
   extruderGears?.dispose()
+  bedNutcups?.dispose()
+  frontBarFade?.dispose()
   toolpath?.dispose()
   disposeScene(scene)
   renderer?.dispose()
@@ -1181,15 +1254,19 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.print-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 14px; padding: 10px 16px; border-top: 1px solid var(--border); font-size: 11px; color: var(--muted); }
+.print-legend-title { color: var(--fg); font-weight: 600; }
+.print-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.print-legend-item i { width: 9px; height: 9px; flex: none; border-radius: 2px; }
 .cad-follow-status { top: 45px; left: 20px; max-width: calc(100% - 40px); padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-xs); background: var(--surface-1); color: var(--fg); font-size: 12px; line-height: 1.4; letter-spacing: normal; }
 .fan-indicator { display: inline-flex; color: var(--dim); }
 .fan-indicator svg { display: block; width: 14px; height: 14px; fill: currentColor; }
 .fan-indicator.running { color: var(--brand); }
 .fan-indicator.unknown { opacity: .5; }
-.fan-rotor { transform-origin: 12px 12px; animation: fan-spin var(--fan-period) linear infinite paused; }
-.running .fan-rotor { animation-play-state: running; }
+.fan-rotor { transform-origin: 12px 12px; animation: fan-spin 1s linear infinite paused; }
+.running:not(.motion-off) .fan-rotor { animation-play-state: running; }
 @keyframes fan-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .fan-rotor { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .fan-indicator:not(.motion-on) .fan-rotor { animation-play-state: paused; } }
 .callout-fans { border-top: 1px solid var(--border); margin-top: 5px; padding-top: 4px; font-size: 9px; color: var(--muted); }
 .callout-fans > div { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
 .callout-fan-label { display: inline-flex; align-items: center; gap: 4px; }

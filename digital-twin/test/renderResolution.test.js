@@ -27,3 +27,19 @@ test('never increases the native pixel ratio on a low-resolution screen', () => 
   const resolution = createRenderResolution(0.65)
   for (let i = 0; i < 400; i++) assert.equal(resolution.observe(i * 35, true), null)
 })
+
+test('print inspection supersamples thin beads, keeps its quality floor under load, and restores overview resolution', () => {
+  const resolution = createRenderResolution(1)
+  let time = 0
+  assert.equal(resolution.observe(time, false, true), 2, 'paused prints also get the inspection quality')
+  const changes = []
+  for (let i = 0; i < 400; i++) {
+    time += 1000 / 30
+    const ratio = resolution.observe(time, true, true)
+    if (ratio !== null) changes.push(ratio)
+  }
+  assert.deepEqual(changes, [1.75, 1.5])
+  assert.equal(resolution.observe(time + 1, false, false), 1)
+  assert.equal(resolution.observe(time + 2, false, false), null)
+  assert.equal(resolution.observe(time + 3, false, true), 2)
+})

@@ -4,13 +4,14 @@ import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from websockets.asyncio.client import connect
 from websockets.asyncio.server import serve
 from websockets.exceptions import InvalidStatus
 
 from gateway.simulator import initial_status
-from gateway.telemetry import Gateway, listen, merge_status
+from gateway.telemetry import Gateway, arguments, listen, machine_description, merge_status
 from gateway.jog import JogCalibration
 
 
@@ -32,6 +33,83 @@ async def until(socket, predicate):
 
 
 class GatewayTest(unittest.IsolatedAsyncioTestCase):
+    async def test_publish_wakes_each_viewer_for_fresh_motion_and_coalesces_bursts(self):
+        class Viewer:
+            def __init__(self):
+                self.packets = asyncio.Queue()
+
+            async def send(self, raw):
+                await self.packets.put((asyncio.get_running_loop().time(), json.loads(raw)))
+
+        loop = asyncio.get_running_loop()
+        gateway = Gateway("", MACHINE, "simulated-moonraker")
+        gateway.reset("connected", "ready")
+        gateway.update_status(initial_status(), 0, loop.time())
+        viewers = [Viewer(), Viewer()]
+        with patch("gateway.telemetry.PUBLISH_INTERVAL", 0.5), patch("gateway.telemetry.HEARTBEAT_INTERVAL", 1):
+            tasks = [asyncio.create_task(gateway.publish(viewer)) for viewer in viewers]
+            try:
+                await asyncio.wait_for(asyncio.gather(*(viewer.packets.get() for viewer in viewers)), 1)
+                # Between polling ticks, but outside the send-rate limit.
+                await asyncio.sleep(0.65)
+                gateway.update_status({"motion_report": {"live_position": [301, 300, 164, 0]}},
+                                      0.65, loop.time())
+                moved = await asyncio.wait_for(
+                    asyncio.gather(*(viewer.packets.get() for viewer in viewers)), 0.2)
+                for _, packet in moved:
+                    self.assertEqual(packet["motion"]["position"]["x"], 301)
+
+                for x in range(302, 307):
+                    gateway.update_status({"motion_report": {"live_position": [x, 300, 164, 0]}},
+                                          0.66 + (x - 302) / 100, loop.time())
+                await asyncio.sleep(0.1)
+                self.assertTrue(all(viewer.packets.empty() for viewer in viewers),
+                                "bursts must not bypass the per-viewer send-rate cap")
+                latest = await asyncio.wait_for(
+                    asyncio.gather(*(viewer.packets.get() for viewer in viewers)), 0.6)
+                for (first_time, _), (sent, packet) in zip(moved, latest):
+                    self.assertGreaterEqual(sent - first_time, 0.49)
+                    self.assertEqual(packet["motion"]["position"]["x"], 306)
+                heartbeat = await asyncio.wait_for(
+                    asyncio.gather(*(viewer.packets.get() for viewer in viewers)), 1.5)
+                for (_, latest_packet), (_, packet) in zip(latest, heartbeat):
+                    self.assertEqual(packet["motion"]["sample_time_ms"],
+                                     latest_packet["motion"]["sample_time_ms"])
+                    self.assertGreater(packet["motion"]["sample_age_ms"],
+                                       latest_packet["motion"]["sample_age_ms"])
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+        self.assertFalse(gateway.publish_events, "disconnect must release each viewer's wake event")
+
+    def test_xlt_identity_is_advertised_without_changing_gb4_motion_compatibility(self):
+        for variant, name in (("regular", "Gigabot 4"), ("xlt", "Gigabot 4 XLT")):
+            with patch("sys.argv", ["telemetry", "--demo", "--machine-variant", variant]):
+                args = arguments()
+            machine = machine_description("GB4-25", (605, 740, 900), args.machine_variant)
+            packet = Gateway("", machine).snapshot(10)
+            self.assertEqual(packet["machine"]["model"], "GB4")
+            self.assertEqual(packet["machine"]["variant"], variant)
+            self.assertEqual(packet["machine"]["name"], name)
+            self.assertEqual(packet["machine"]["volume"], {"x": 605, "y": 740, "z": 900})
+        with patch("sys.argv", ["telemetry", "--demo"]):
+            self.assertEqual(arguments().machine_variant, "regular")
+
+    def test_terabot_identity_is_separate_from_gb4(self):
+        with patch("sys.argv", ["telemetry", "--demo", "--machine-variant", "terabot"]):
+            args = arguments()
+        machine = machine_description("TB-1", (900, 900, 900), args.machine_variant)
+        packet = Gateway("", machine).snapshot(10)
+        self.assertEqual(packet["machine"], {
+            "id": "TB-1", "name": "Terabot", "model": "Terabot", "variant": "terabot",
+            "volume": {"x": 900, "y": 900, "z": 900},
+        })
+        with patch("sys.argv", ["telemetry", "--moonraker", "ws://127.0.0.1:7125/websocket",
+                                "--machine-variant", "terabot", "--xy-jog-calibration", "unmapped.json"]), \
+                patch("sys.stderr"), self.assertRaises(SystemExit):
+            arguments()
+
     def test_motor_enablement_is_independent_of_homing_and_handles_paired_drivers(self):
         gateway = Gateway("", MACHINE)
         merge_status(gateway.status, {

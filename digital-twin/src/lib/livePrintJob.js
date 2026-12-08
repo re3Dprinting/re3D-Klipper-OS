@@ -1,7 +1,32 @@
 import { sampleLivePrint } from './livePrintProgress.js'
+import { readPrintMove } from './printMoveStore.js'
 
 const trackedStates = ['printing', 'paused', 'complete']
 const idle = () => ({ status: 'idle', program: null, sample: null, error: '' })
+
+export function liveJobMetrics(job, program, sample) {
+  const positive = value => Number.isInteger(value) && value > 0
+  const validTime = value => Number.isFinite(value) && value >= 0
+  const active = trackedStates.includes(job.state)
+  const moveIndex = sample && sample.progress === 0 ? sample.moveIndex - 1 : sample?.moveIndex
+  const parsedLayer = active ? readPrintMove(program?.moves, moveIndex)?.layer : null
+  const layer = positive(job.layer) ? job.layer
+    : Number.isInteger(parsedLayer) && parsedLayer >= 0 ? parsedLayer + 1 : null
+  const totalLayers = positive(job.total_layers) ? job.total_layers
+    : active && positive(program?.layerCount) ? program.layerCount : null
+  let remaining = validTime(job.remaining_s) ? job.remaining_s : null
+  let timeBasis = null
+  if (remaining === null && active) {
+    if (job.state === 'complete') remaining = 0
+    else if (validTime(sample?.time) && program?.duration > 0) {
+      const duration = program.estimatedDuration > 0 ? program.estimatedDuration : program.duration
+      remaining = duration * (1 - Math.min(1, sample.time / program.duration))
+      timeBasis = program.estimatedDuration > 0 ? 'Slicer estimate' : 'Commanded-motion estimate'
+    }
+  }
+  return { layer, totalLayers, remaining, timeBasis,
+    layerEstimated: layer !== null && !positive(job.layer) }
+}
 
 // Klipper can report a queued destination or a stale pose after a disconnect.
 // Only a recent measured position can refine the byte cursor or drive the head.

@@ -65,4 +65,25 @@ test('motor symbols switch state without labels, stay inside the casing, and res
     node.raycast(null, hits)
     assert.deepEqual(hits, [])
   })
+
+})
+
+test('native CAD motor positions override only specified casings and reject invalid registration', () => {
+  const model = new Group()
+  for (const name of ['Frame', 'Gantry']) {
+    const group = new Group()
+    group.name = name
+    model.add(group)
+  }
+  const original = cadMotorAnchors(model)
+  model.userData.motorPositions = { x: [-85, 550, -800], 'y-left': [309, 388, -760] }
+  const anchors = cadMotorAnchors(model)
+  assert.ok(anchors[0].local.distanceTo(new Vector3(-0.085, 0.55, -0.8)) < 1e-10)
+  assert.equal(anchors[0].object.name, 'Gantry')
+  assert.ok(anchors[1].local.distanceTo(new Vector3(0.309, 0.388, -0.76)) < 1e-10)
+  assert.ok(anchors.slice(2).every((anchor, i) => anchor.local.equals(original[i + 2].local)))
+  for (const invalid of [null, [], { unexpected: [0, 0, 0] }, { x: [1, 2] }, { x: [1, NaN, 3] }]) {
+    model.userData.motorPositions = invalid
+    assert.throws(() => cadMotorAnchors(model), /Invalid CAD motor casing positions/)
+  }
 })

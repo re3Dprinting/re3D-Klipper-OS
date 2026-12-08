@@ -1,6 +1,27 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createLivePrintTracker, measuredPrintPosition, readActiveGcode } from '../src/lib/livePrintJob.js'
+import { createLivePrintTracker, liveJobMetrics, measuredPrintPosition, readActiveGcode } from '../src/lib/livePrintJob.js'
+
+test('job metrics prefer reported values and estimate layers and remaining motion without byte-progress extrapolation', () => {
+  const program = { moves: [{ layer: 0 }, { layer: 1 }], layerCount: 2, duration: 100, estimatedDuration: 120 }
+  const sample = { moveIndex: 1, progress: 0.5, time: 25 }
+  const job = { state: 'printing', layer: null, total_layers: null, remaining_s: null }
+  assert.deepEqual(liveJobMetrics(job, program, sample), {
+    layer: 2, totalLayers: 2, remaining: 90, timeBasis: 'Slicer estimate', layerEstimated: true,
+  })
+  assert.deepEqual(liveJobMetrics({ ...job, layer: 3, total_layers: 4, remaining_s: 0 }, program, sample), {
+    layer: 3, totalLayers: 4, remaining: 0, timeBasis: null, layerEstimated: false,
+  })
+  assert.equal(liveJobMetrics(job, program, { ...sample, progress: 0 }).layer, 1)
+  assert.equal(liveJobMetrics(job, program, { ...sample, moveIndex: 0, progress: 0 }).layer, null)
+  assert.equal(liveJobMetrics({ ...job, state: 'paused' }, program, sample).remaining, 90)
+  assert.equal(liveJobMetrics({ ...job, state: 'complete' }, program, sample).remaining, 0)
+  assert.equal(liveJobMetrics(job, { ...program, estimatedDuration: null }, sample).remaining, 75)
+  assert.equal(liveJobMetrics(job, { ...program, estimatedDuration: null }, sample).timeBasis, 'Commanded-motion estimate')
+  assert.equal(liveJobMetrics(job, null, null).remaining, null)
+  assert.equal(liveJobMetrics(job, program, null).layer, null)
+  assert.equal(liveJobMetrics({ ...job, state: 'standby' }, program, sample).totalLayers, null)
+})
 
 const gateway = 'ws://localhost:8765/telemetry'
 const job = id => ({ id, file: 'nested/test.gcode', state: 'printing', file_position: 18 })

@@ -1,4 +1,4 @@
-import { BufferAttribute, BufferGeometry, Mesh, Vector3 } from 'three'
+import { BufferAttribute, BufferGeometry, Mesh, MeshBasicMaterial, Shape, ShapeGeometry, Vector3 } from 'three'
 
 // The shipped GB4 export batches solids by finish. Each range in the carriage
 // aluminum mesh contains one hobbed drive roller and its two radial set screws.
@@ -54,6 +54,25 @@ export function createExtruderGears(carriage) {
     return { setAngles() {}, dispose() {} }
   }
   const gears = drives.map((drive, tool) => driveMesh(source, housing.material, drive, tool))
+  const radius = 0.0007, halfStem = 0.0012
+  const stripe = new Shape()
+  stripe.moveTo(-radius, -halfStem)
+  stripe.lineTo(-radius, halfStem)
+  stripe.absarc(0, halfStem, radius, Math.PI, 0, true)
+  stripe.lineTo(radius, -halfStem)
+  stripe.absarc(0, -halfStem, radius, 0, -Math.PI, true)
+  stripe.closePath()
+  const markGeometry = new ShapeGeometry(stripe)
+  const markMaterial = new MeshBasicMaterial({ color: '#000000' })
+  for (const [tool, gear] of gears.entries()) {
+    gear.geometry.computeBoundingBox()
+    const mark = new Mesh(markGeometry, markMaterial)
+    mark.name = `T${tool} drive rotation mark`
+    mark.position.set(gear.geometry.boundingBox.min.x - 0.00005, 0.00425, 0)
+    mark.rotation.y = -Math.PI / 2
+    mark.raycast = () => {}
+    gear.add(mark)
+  }
   const stationary = new BufferGeometry()
   for (const [name, attr] of Object.entries(source.attributes)) stationary.setAttribute(name, attr)
   const indices = source.index.array
@@ -78,6 +97,8 @@ export function createExtruderGears(carriage) {
       housing.geometry = source
       stationary.dispose()
       for (const gear of gears) gear.geometry.dispose()
+      markGeometry.dispose()
+      markMaterial.dispose()
     },
   }
 }

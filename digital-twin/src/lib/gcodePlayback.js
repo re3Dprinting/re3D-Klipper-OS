@@ -1,10 +1,14 @@
+import { classifyPrintFeature } from './printFeatures.js'
+import { readPrintMove } from './printMoveStore.js'
+
 // Printer-space positions (mm) and nominal commanded time (seconds). Preview only.
 const AXES = ['x', 'y', 'z']
 const ORIGIN = { x: 0, y: 0, z: 0 }
 const TURN = 2 * Math.PI
 const EPS = 1e-9
-const MAX_MOVES = 1_000_000
+const MAX_MOVES = 5_000_000
 const HOTEND_FAN_THRESHOLD = 50 // GB4 fff_heaters.cfg
+const LAYER_TAG = /^[ \t]*;[ \t]*(?:LAYER_CHANGE\b|CHANGE_LAYER\b|BEFORE_LAYER_CHANGE\b|LAYER(?:_NUM)?[ \t]*:[ \t]*-?\d+\b)/im
 
 function setFanOutput(events, time, speed) {
   const last = events.at(-1)
@@ -58,6 +62,11 @@ function xyArc(start, end, params, scale, clockwise) {
 
 export function parseGcode(text, options = {}) {
   if (typeof text !== 'string') throw new TypeError('Expected G-code text')
+  const estimate = /^[ \t]*;[ \t]*estimated printing time \(normal mode\)[ \t]*=[ \t]*([^\r\n]+)/im.exec(text)
+  let estimatedDuration = 0
+  for (const [, value, unit] of estimate?.[1].matchAll(/(\d+(?:\.\d+)?)\s*([dhms])/g) ?? []) {
+    estimatedDuration += Number(value) * { d: 86400, h: 3600, m: 60, s: 1 }[unit]
+  }
   // Orca may put the filament list in the header or the trailing profile.
   const diameterList = /^[ \t]*;[ \t]*filament_diameter[ \t]*[:=][ \t]*([^\r\n]*)/im.exec(text)
   const diameters = diameterList?.[1].split(/[,;]/).map(Number) ?? []
@@ -72,6 +81,10 @@ export function parseGcode(text, options = {}) {
   const hotendCooling = []
   const targets = [0, 0], aboveThreshold = [false, false]
   const moves = []
+  const taggedLayers = LAYER_TAG.test(text)
+  let layer = -1, layerZ = null, pendingLayer = false
+  let feature = 'unknown'
+  const featureCounts = {}
   // Signed travel at each move boundary. Logical E resets do not turn a drive.
   const filamentTravel = [0, 0]
   let flowFactor = 1
@@ -109,14 +122,30 @@ export function parseGcode(text, options = {}) {
       throw new Error(`G-code exceeds the preview limit at line ${lineNumber.toLocaleString()}`)
     }
     const start = position
+    if (extruding) {
+      // Only deposition advances a layer; travel Z-hops do not. Untagged
+      // planar files use deposition height, and ramps use a nominal layer span.
+      const zChanged = layerZ !== null && Math.abs(start.z - layerZ) > 0.0001
+      const planar = Math.abs(end.z - start.z) < 0.0001
+      const inferredLayer = !taggedLayers && zChanged &&
+        (planar || start.z < layerZ || start.z - layerZ >= (height || 0.3) - 0.0001)
+      if (layer < 0 || pendingLayer || inferredLayer) {
+        layer++
+        layerZ = start.z
+        pendingLayer = false
+      }
+    }
     const endTime = duration + seconds
     const last = filamentTravel.length - 2
     filamentTravel.push(filamentTravel[last] + (tool === 0 ? deltaE * flowFactor : 0),
       filamentTravel[last + 1] + (tool === 1 ? deltaE * flowFactor : 0))
-    moves.push({ start, end, startTime: duration, endTime, extruding, tool, width: beadWidth, height, lineNumber, sourceEndByte })
+    moves.push({ start, end, startTime: duration, endTime, extruding, tool, feature, layer, width: beadWidth, height, lineNumber, sourceEndByte })
     if (start.x !== end.x || start.y !== end.y || start.z !== end.z) {
       spatialMoveCount++
-      if (extruding) extrusionMoveCount++
+      if (extruding) {
+        extrusionMoveCount++
+        featureCounts[feature] = (featureCounts[feature] ?? 0) + 1
+      }
     }
     if (!bounds) bounds = { min: { ...start }, max: { ...start } }
     for (const axis of AXES) {
@@ -167,6 +196,9 @@ export function parseGcode(text, options = {}) {
     cursor = newline === -1 ? text.length : newline + 1
     lineNumber++
     if (line.startsWith(';')) {
+      if (LAYER_TAG.test(line)) pendingLayer = true
+      const featureTag = /^;\s*(?:TYPE|FEATURE)\s*:\s*(.*)$/i.exec(line)
+      if (featureTag) feature = classifyPrintFeature(featureTag[1])
       const tag = /^;\s*(WIDTH|LINE_WIDTH|HEIGHT|LAYER_HEIGHT)\s*:\s*([\d.]+)/i.exec(line)
       if (tag && Number(tag[2]) > 0 && Number.isFinite(Number(tag[2]))) {
         if (tag[1].toUpperCase().endsWith('WIDTH')) width = Number(tag[2])
@@ -295,8 +327,9 @@ export function parseGcode(text, options = {}) {
       segment(point, deltaE / arc.count, length / arc.count)
     }
   }
-  return { moves, duration, bounds, spatialMoveCount, extrusionMoveCount, sourceByteLength: sourceEndByte,
-    filamentTravel: Float64Array.from(filamentTravel), partCooling, hotendCooling }
+  return { moves, duration, estimatedDuration: estimatedDuration || null, layerCount: layer + 1,
+    bounds, spatialMoveCount, extrusionMoveCount, sourceByteLength: sourceEndByte,
+    filamentTravel: Float64Array.from(filamentTravel), partCooling, hotendCooling, featureCounts }
 }
 
 // Integral of commanded fan duty over the file's timeline. This keeps the
@@ -329,10 +362,10 @@ export function samplePlayback(program, seconds) {
   let low = 0, high = moves.length - 1
   while (low < high) {
     const mid = Math.floor((low + high) / 2)
-    if (moves[mid].endTime <= time) low = mid + 1
+    if (readPrintMove(moves, mid).endTime <= time) low = mid + 1
     else high = mid
   }
-  const move = moves[low]
+  const move = readPrintMove(moves, low)
   const progress = (time - move.startTime) / (move.endTime - move.startTime)
   return { position: interpolate(move.start, move.end, progress), moveIndex: low, progress, tool: move.tool }
 }

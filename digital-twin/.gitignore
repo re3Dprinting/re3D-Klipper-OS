@@ -1,6 +1,10 @@
 node_modules/
 .vite/
 dist/
+desktop-dist/
+release/
+desktop/bin/
+desktop/obj/
 .env.local
 .env.*.local
 .venv/

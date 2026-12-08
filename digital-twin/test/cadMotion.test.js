@@ -49,6 +49,19 @@ test('buffered CAD playback stays continuous through a missed 200 ms update with
   assert.deepEqual(buffer.sample(2000), { pose: poseAt(800), done: true })
 })
 
+test('an explicitly permitted lower FGF nozzle uses a signed gap without weakening FFF registration', () => {
+  const lower = { x: 0, y: 0, z: 0 }
+  const point = { x: 295, y: 300, z: 20 }
+  for (const gap of [-183.6, 0]) {
+    assert.equal(mapLiveCadPose(point, volume, lower, gap), null)
+    const pose = mapLiveCadPose(point, volume, lower, gap, undefined, true)
+    assert.equal(pose.z, 20 - gap)
+    assert.equal(pose.z + gap, 20)
+  }
+  assert.equal(mapLiveCadPose(point, volume, lower, NaN, undefined, true), null)
+  assert.equal(mapLiveCadPose({ ...point, z: 601 }, volume, lower, -183.6, undefined, true), null)
+})
+
 test('buffered CAD playback preserves corners and stops rather than overshooting or replaying old motion', () => {
   const buffer = createCadMotionBuffer({ x: 0, y: 0, z: -300 }, 0)
   buffer.push({ x: 20, y: 0, z: -300 }, 200)

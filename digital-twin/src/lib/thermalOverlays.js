@@ -1,6 +1,14 @@
 import { Box3, Vector3 } from 'three'
 
 export function cadHotendAnchors(carriage) {
+  if (carriage.userData.process === 'fgf') {
+    const tips = carriage.userData.nozzleTips
+    if (!Array.isArray(tips) || tips.length !== 1 || !Array.isArray(tips[0]) ||
+        tips[0].length !== 3 || !tips[0].every(Number.isFinite)) {
+      throw new Error('FGF carriage requires one explicit, finite nozzle tip.')
+    }
+    return tips.map(tip => new Vector3(...tip))
+  }
   const bounds = new Box3().setFromObject(carriage, true)
   const points = []
   carriage.traverse((node) => {
@@ -69,6 +77,8 @@ export function fanReadings(fans, available, heaters) {
     const rated = channel?.rated_rpm
     const estimatedRpm = rpm === null && speed !== null && Number.isFinite(rated) && rated > 0 ? speed * rated : null
     const shaftRpm = rpm ?? estimatedRpm
+    const iconRatedRpm = Number.isFinite(rated) && rated > 0 ? rated : 13000
+    const iconDuty = shaftRpm !== null ? Math.min(shaftRpm / iconRatedRpm, 1) : speed ?? 0
     const output = speed === null ? 'Unknown' : speed === 0 ? 'Off' : `${Math.max(1, Math.round(speed * 100))}%`
     const pwm = speed === null ? '' : `${Math.round(speed * 100)}% ${fromHeaters ? '(hotend control)' : 'PWM'}`
     let detail = pwm ? `${pwm} · RPM unavailable` : 'Unavailable'
@@ -79,7 +89,7 @@ export function fanReadings(fans, available, heaters) {
       detail = `${reading} ${rpm !== null ? 'measured' : 'estimated'}${pwm ? ' · ' + pwm : ''}`
     }
     return { ...fan, speed, rpm, estimatedRpm, running: shaftRpm !== null ? shaftRpm > 0 : speed !== null && speed > 0,
-      output, display, detail, period: `${shaftRpm > 0 ? 60 / shaftRpm : 0.5 / Math.max(speed ?? 0, 0.1)}s` }
+      output, display, detail, period: `${1 / (0.5 + iconDuty)}s` }
   })
 }
 

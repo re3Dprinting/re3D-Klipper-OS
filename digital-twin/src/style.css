@@ -158,7 +158,20 @@ p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
 .settings { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 16px 24px; margin-bottom: 24px; display: flex; gap: 24px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
 .settings label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .settings input { accent-color: var(--brand); }
+.settings select { min-height: 36px; padding: 4px 8px; border: 1px solid var(--border-2); border-radius: var(--radius-xs); background: var(--surface-2); color: var(--fg); font: inherit; }
+.settings select:focus-visible { outline: 2px solid var(--brand); }
 .settings span { margin-left: auto; color: var(--dim); font-size: 11px; }
+
+@media (min-width: 951px) and (max-height: 850px) {
+  .telemetry-body { padding: 4px 16px 12px; }
+  .telemetry-panel .coords { margin: 8px 0 12px; }
+  .telemetry-panel .coords > div { padding: 6px 10px; gap: 4px; flex-direction: row; align-items: center; }
+  .telemetry-separator { margin: 6px 0; }
+  .temp-line { margin: 8px 0 4px; }
+  .temp-value { font-size: 14px; }
+  .current-job .panel-heading { padding: 8px 16px; }
+  .current-job .section-sub { display: none; }
+}
 
 @media (max-width: 1200px) {
   .two-col { grid-template-columns: minmax(0,1fr) 295px; gap: 16px; }

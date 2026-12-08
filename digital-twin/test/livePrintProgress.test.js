@@ -50,7 +50,7 @@ test('all arc chords and retraction-debt splits belong to the same dispatched so
   const matched = at(p, p.sourceByteLength, xyz)
   assert.equal(p.moves[matched.moveIndex], chosen)
   assert.ok(Math.abs(matched.progress - 0.5) < 1e-8)
-  assert.equal(at(p, p.sourceByteLength - 1, xyz).moveIndex, 1)
+  assert.equal(at(p, p.sourceByteLength - 1, xyz), null)
 })
 
 test('uses the active tool to distinguish overlapping segments and byte estimates when pose is unavailable', () => {
@@ -61,6 +61,26 @@ test('uses the active tool to distinguish overlapping segments and byte estimate
   assert.equal(at(p, p.sourceByteLength, null).time, p.duration)
   assert.equal(at(p, p.sourceByteLength, null).source, 'file')
   assert.equal(at(p, null), null)
+})
+
+test('measured motion can correct a dispatch estimate farther ahead in the file', () => {
+  const p = parseGcode('M83\nG1 X10 F600 E1\nG1 Y10 E1\nG1 X20 E1\n')
+  const dispatched = at(p, p.sourceByteLength)
+  assert.equal(dispatched.source, 'file')
+  const measured = at(p, p.sourceByteLength, { x: 5, y: 0, z: 0 }, dispatched)
+  assert.deepEqual([measured.moveIndex, measured.progress, measured.source], [0, .5, 'position'])
+})
+
+test('unmatched or missing motion holds confirmed deposition even as the file cursor advances', () => {
+  const p = parseGcode('M83\nG1 X10 F600 E1\nG1 Y10 E1\nG1 X20 E1\n')
+  const confirmed = at(p, p.moves[0].sourceEndByte, { x: 5, y: 0, z: 0 })
+  const parked = { x: 100, y: 100, z: 10 }
+  assert.equal(at(p, p.sourceByteLength, parked, confirmed), confirmed)
+  assert.equal(at(p, p.sourceByteLength, null, confirmed), confirmed)
+  const resumed = at(p, p.sourceByteLength, { x: 10, y: 5, z: 0 }, confirmed)
+  assert.deepEqual([resumed.moveIndex, resumed.progress, resumed.source], [1, .5, 'position'])
+  assert.equal(at(p, p.sourceByteLength, parked), null)
+  assert.equal(at(p, p.sourceByteLength, parked, at(p, p.sourceByteLength)), null)
 })
 
 test('between two confirmed samples progress follows the print corner and reversing travel', () => {

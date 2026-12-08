@@ -208,6 +208,7 @@ class Gateway:
         self.jog = jog if source == "moonraker" else None
         self.jog_lock = asyncio.Lock()
         self.viewers = set()
+        self.publish_events = set()
         self.lock = asyncio.Lock()
         self.reader = None
         self.status = {}
@@ -242,11 +243,17 @@ class Gateway:
             self.calibration_task.cancel()
             self.calibration_task = None
         self.extruder_drives = drive_calibration({}, self.drive_gear_ratio)
+        self.wake_publishers()
+
+    def wake_publishers(self):
+        for event in self.publish_events:
+            event.set()
 
     async def load_drive_calibration(self):
         try:
             self.extruder_drives = await asyncio.to_thread(
                 read_drive_calibration, self.url, self.headers, self.drive_gear_ratio)
+            self.wake_publishers()
         except (OSError, HTTPException, ValueError, KeyError, TypeError, OverflowError) as error:
             LOG.warning("Extruder calibration unavailable (%s); continuing telemetry", type(error).__name__)
 
@@ -322,6 +329,7 @@ class Gateway:
             elif ("live_extruder_velocity" in motion_update or
                   (self.extruder_position_mm is not None and self.extruder_position_mm != previous_e)):
                 self.extruder_sample_ms = sample_ms
+        self.wake_publishers()
 
     def available_job_id(self):
         return self.job_id if self.upstream == "connected" and self.klipper == "ready" else None
@@ -467,10 +475,16 @@ class Gateway:
 
     async def publish(self, socket):
         loop = asyncio.get_running_loop()
+        changed = asyncio.Event()
+        self.publish_events.add(changed)
         previous = None
         last_sent = 0
         try:
             while True:
+                # Rate-limit sends, not observation: a fresh 4 Hz position must
+                # not wait for an unrelated 5 Hz polling tick.
+                await asyncio.sleep(max(0, last_sent + PUBLISH_INTERVAL - loop.time()))
+                changed.clear()
                 now = loop.time()
                 packet = self.snapshot(now)
                 comparison = {**packet, "motion": {**packet["motion"], "sample_age_ms": None,
@@ -483,12 +497,17 @@ class Gateway:
                                                       "xy_jog_commissioning": self.jog.commissioning if self.jog else False,
                                                       "xy_jog_speed_mm_s": self.jog.speed if self.jog else None}, allow_nan=False))
                     previous, last_sent = comparison, now
-                await asyncio.sleep(PUBLISH_INTERVAL)
+                try:
+                    await asyncio.wait_for(changed.wait(), min(1, HEARTBEAT_INTERVAL))
+                except TimeoutError:
+                    pass
         except TimeoutError:
             LOG.warning("Closing slow telemetry viewer")
             await socket.close(1013, "Slow viewer")
         except WebSocketException:
             LOG.debug("Viewer disconnected during publish")
+        finally:
+            self.publish_events.discard(changed)
 
 
 def listen(gateway, port):
@@ -519,6 +538,19 @@ def add_fan_rating_argument(parser):
                         help="Nominal full-speed RPM for the hotend and part-cooling fans")
 
 
+def add_machine_variant_argument(parser):
+    parser.add_argument("--machine-variant", choices=("regular", "xlt", "terabot"), default="regular",
+                        help="Printer variant advertised to the viewer (default: regular)")
+
+
+def machine_description(machine_id, volume, variant):
+    if variant == "terabot":
+        return {"id": machine_id[:64], "name": "Terabot", "model": "Terabot",
+                "variant": variant, "volume": dict(zip("xyz", volume))}
+    return {"id": machine_id[:64], "name": "Gigabot 4 XLT" if variant == "xlt" else "Gigabot 4",
+            "model": "GB4", "variant": variant, "volume": dict(zip("xyz", volume))}
+
+
 def arguments():
     parser = argparse.ArgumentParser(description="Loopback-only telemetry gateway with optional guarded XY jog")
     upstream = parser.add_mutually_exclusive_group(required=True)
@@ -528,6 +560,7 @@ def arguments():
     add_drive_gear_argument(parser)
     add_fan_rating_argument(parser)
     parser.add_argument("--machine-id", default="GB4-demo")
+    add_machine_variant_argument(parser)
     parser.add_argument("--xy-jog-calibration", type=Path, help="Enable guarded physical XY jog with a calibration or explicit commissioning JSON")
     parser.add_argument("--volume", type=float, nargs=3, metavar=("X", "Y", "Z"),
                         default=(590, 600, 600))
@@ -540,6 +573,8 @@ def arguments():
             parser.error("Use a ws:// or wss:// Moonraker URL without credentials, query, or fragment")
     if args.xy_jog_calibration and args.demo:
         parser.error("Physical jogging cannot be enabled in demo mode")
+    if args.xy_jog_calibration and args.machine_variant == "terabot":
+        parser.error("Physical jogging is not calibrated for Terabot")
     try:
         args.jog = JogCalibration.load(args.xy_jog_calibration) if args.xy_jog_calibration else None
     except (OSError, ValueError, TypeError, KeyError) as error:
@@ -548,8 +583,7 @@ def arguments():
 
 
 async def run(args):
-    machine = {"id": args.machine_id[:64], "name": "Gigabot 4", "model": "GB4",
-               "volume": dict(zip("xyz", args.volume))}
+    machine = machine_description(args.machine_id, args.volume, args.machine_variant)
 
     async def run_gateway(url, source, key=None):
         async with listen(Gateway(url, machine, source, key, jog=args.jog,

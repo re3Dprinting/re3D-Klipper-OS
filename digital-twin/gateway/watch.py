@@ -12,7 +12,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 import webbrowser
 
-from .telemetry import Gateway, add_drive_gear_argument, add_fan_rating_argument, listen
+from .telemetry import Gateway, add_drive_gear_argument, add_fan_rating_argument, add_machine_variant_argument, listen, machine_description
 
 
 class ViewerHandler(SimpleHTTPRequestHandler):
@@ -48,8 +48,8 @@ async def watch(args):
     with ThreadingHTTPServer(("127.0.0.1", 4173), handler) as http:
         async with contextlib.AsyncExitStack() as stack:
             if args.moonraker:
-                machine = {"model": "GB4", "name": "Gigabot 4", "id": args.machine_id or urlsplit(args.moonraker).hostname,
-                           "volume": dict(zip("xyz", args.volume))}
+                machine = machine_description(args.machine_id or urlsplit(args.moonraker).hostname,
+                                              args.volume, args.machine_variant)
                 gateway = Gateway(args.moonraker, machine, api_key=os.environ.get("RE3D_MOONRAKER_API_KEY"),
                                   drive_gear_ratio=args.drive_gear_ratio, fan_rated_rpm=args.fan_rated_rpm)
                 await stack.enter_async_context(listen(gateway, args.port))
@@ -76,6 +76,7 @@ def main():
     parser.add_argument("--viewer", type=Path, default=Path(__file__).resolve().parents[1] / "dist",
                         help="Vite dist directory or standalone HTML file")
     parser.add_argument("--machine-id", help="Name shown in the viewer")
+    add_machine_variant_argument(parser)
     parser.add_argument("--volume", type=float, nargs=3, metavar=("X", "Y", "Z"), default=(590, 600, 600))
     add_drive_gear_argument(parser)
     add_fan_rating_argument(parser)
@@ -85,6 +86,8 @@ def main():
         parser.error("Pass --drive-gear-ratio to the process running gateway.telemetry.")
     if args.existing_gateway and args.fan_rated_rpm is not None:
         parser.error("Pass --fan-rated-rpm to the process running gateway.telemetry.")
+    if args.existing_gateway and args.machine_variant != "regular":
+        parser.error("Pass --machine-variant to the process running gateway.telemetry.")
     if not 1 <= args.port <= 65535 or args.port == 4173:
         parser.error("Choose a gateway port from 1 to 65535 other than the viewer port 4173.")
     if not all(0 < size <= 3000 for size in args.volume):

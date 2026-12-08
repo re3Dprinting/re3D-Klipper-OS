@@ -85,3 +85,18 @@ test('the X return loop rolls half the anchor travel without bowing the straight
   move(new Vector3())
   assert.ok(chain.children.every(atRest))
 })
+
+test('invalid imported rolling runs fail explicitly', () => {
+  for (const rollingRun of [null, [], { start: -1, axis: 2 }, { start: 0, axis: 3 }, { start: 1.5, axis: 0 }]) {
+    const chain = new Group()
+    chain.name = 'ChainX'
+    chain.userData.rollingRun = rollingRun
+    for (let i = 0; i < 6; i++) {
+      const link = new Mesh(new BoxGeometry(0.01, 0.01, 0.01))
+      link.name = `Link_${String(i).padStart(3, '0')}`
+      link.position.z = i * 0.02
+      chain.add(link)
+    }
+    assert.throws(() => createCadCableChain(chain), /Invalid rolling run/)
+  }
+})

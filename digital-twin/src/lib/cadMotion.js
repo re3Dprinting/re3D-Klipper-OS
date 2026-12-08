@@ -4,9 +4,9 @@ export const cadAxes = [
   { key: 'z', label: 'Z bed', min: 0, max: 300 },
 ]
 
-export function mapCadPose(position, upper, lower = { x: 0, y: 0, z: 0 }) {
+export function mapCadPose(position, upper, lower = { x: 0, y: 0, z: 0 }, axes = cadAxes) {
   const pose = {}
-  for (const { key, min, max } of cadAxes) {
+  for (const { key, min, max } of axes) {
     const coordinate = position?.[key]
     const start = lower?.[key], end = upper?.[key]
     if (![coordinate, start, end].every(Number.isFinite) || end <= start ||
@@ -16,9 +16,9 @@ export function mapCadPose(position, upper, lower = { x: 0, y: 0, z: 0 }) {
   return pose
 }
 
-export function mapLiveCadPose(position, upper, lower, importedGap) {
-  const pose = mapCadPose(position, upper, lower)
-  if (!pose || !Number.isFinite(importedGap) || importedGap <= 0) return null
+export function mapLiveCadPose(position, upper, lower, importedGap, axes = cadAxes, allowNonPositiveGap = false) {
+  const pose = mapCadPose(position, upper, lower, axes)
+  if (!pose || !Number.isFinite(importedGap) || (!allowNonPositiveGap && importedGap <= 0)) return null
   // Klipper Z is the nozzle-to-bed distance. Negative first-layer offsets
   // should not render the bed passing through the nozzles.
   return { ...pose, z: Math.max(0, position.z) - importedGap }
@@ -90,17 +90,17 @@ export function createCadMotionBuffer(initialPose, initialTime) {
   return { reset, push, sample }
 }
 
-export function offsetCadPreviewTarget(start, dx, dy) {
-  const [x, y] = cadAxes
+export function offsetCadPreviewTarget(start, dx, dy, axes = cadAxes) {
+  const [x, y] = axes
   return {
     x: Math.max(x.min, Math.min(x.max, start.x + dx)),
     y: Math.max(y.min, Math.min(y.max, start.y + dy)),
   }
 }
 
-export function estimatePrinterXY(target, lower, upper) {
+export function estimatePrinterXY(target, lower, upper, axes = cadAxes) {
   const xy = {}
-  for (const { key, min, max } of cadAxes.slice(0, 2)) {
+  for (const { key, min, max } of axes.slice(0, 2)) {
     const offset = target[key], start = lower?.[key], end = upper?.[key]
     if (![offset, start, end].every(Number.isFinite) || end <= start ||
         offset < min || offset > max) return null

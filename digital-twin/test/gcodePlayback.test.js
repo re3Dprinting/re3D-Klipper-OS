@@ -2,6 +2,33 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { parseGcode, sampleHotendCooling, samplePartCooling, samplePlayback } from '../src/lib/gcodePlayback.js'
 
+test('previews beyond one million moves retain their complete timeline and byte cursor', () => {
+  const count = 1_000_001
+  const text = 'G4 S1\n'.repeat(count - 1) + 'G1 X10 E1 F600\n'
+  const program = parseGcode(text)
+  assert.equal(program.moves.length, count)
+  assert.equal(program.duration, count)
+  assert.equal(program.sourceByteLength, Buffer.byteLength(text))
+  assert.equal(program.moves.at(-1).sourceEndByte, program.sourceByteLength)
+  assert.equal(program.filamentTravel.length, 2 * (count + 1))
+  assert.deepEqual(samplePlayback(program, count).position, { x: 10, y: 0, z: 0 })
+})
+
+test('arcs beyond the five-million-move budget are rejected before expansion', () => {
+  assert.throws(() => parseGcode('G2 X0 Y0 I1000000000000 J0 F600'),
+    /Arc exceeds the preview limit on line 1/)
+})
+
+test('retains the slicer normal-mode estimate and counts deposited layers', () => {
+  const code = ';LAYER:0\nG1 X10 E1\n;LAYER:1\nG1 X20 E2'
+  const program = parseGcode(`${code}\n; estimated printing time (normal mode) = 1d 2h 3m 4s\n; estimated printing time (silent mode) = 3d`)
+  assert.equal(program.estimatedDuration, 93784)
+  assert.equal(program.layerCount, 2)
+  assert.equal(parseGcode(code).estimatedDuration, null)
+  assert.equal(parseGcode('; estimated printing time (normal mode) = unknown').estimatedDuration, null)
+  assert.equal(parseGcode('G1 X10').layerCount, 0)
+})
+
 test('offline part fans track primary fan output and retain their phase across pauses and seeks', () => {
   const program = parseGcode('G4 S1\nM106 S64\nM106 S127.5\nG4 S2\nM106 P2 S255\nM107 P2\nG4 S1\nM107\nG4 S2\nM106\nG4 S1')
   assert.equal(program.partCooling.length, 3)
@@ -140,4 +167,67 @@ test('bead widths use the active filament diameter when Orca omits an explicit w
   }
   assert.equal(moves[2].width, 0.6)
   assert.equal(parseGcode('M83\nG1 X10 E1').moves[0].width, null)
+})
+
+test('slicer TYPE and FEATURE comments classify deposited paths without guessing untagged moves', () => {
+  const tags = [
+    ['TYPE:Outer wall', 'wall'], ['TYPE:External perimeter', 'wall'], ['TYPE:WALL-OUTER', 'wall'],
+    ['FEATURE: Inner wall', 'wall'], ['TYPE:Perimeter', 'wall'], ['TYPE:WALL-INNER', 'wall'], ['TYPE:Overhang wall', 'wall'],
+    ['TYPE:Sparse infill', 'infill'], ['TYPE:Internal infill', 'infill'], ['TYPE:FILL', 'infill'],
+    ['TYPE:Internal solid infill', 'infill'], ['TYPE:Gap fill', 'infill'],
+    ['FEATURE:Top surface', 'shell'], ['TYPE:Bottom surface', 'shell'], ['TYPE:SKIN', 'shell'],
+    ['TYPE:Support material', 'support'], ['feature: SUPPORT_INTERFACE', 'support'],
+    ['TYPE:Support roof', 'support'], ['TYPE:Support floor', 'support'],
+    ['TYPE:Bridge infill', 'shell'], ['TYPE:Internal bridge', 'shell'],
+    ['TYPE:Skirt/Brim', 'adhesion'], ['TYPE:Raft', 'adhesion'], ['TYPE:Custom operation', 'unknown'],
+  ]
+  const lines = ['M83', 'G1 X1 E0.1 F600']
+  tags.forEach(([tag], i) => lines.push(`; ${tag}`, '; WIDTH:0.6', `G1 X${i + 2} E0.1`))
+  const program = parseGcode(lines.join('\r\n'))
+  assert.deepEqual(program.moves.map(move => move.feature), ['unknown', ...tags.map(([, feature]) => feature)])
+  assert.equal(program.featureCounts.unknown, 2)
+  assert.equal(program.featureCounts.wall, 7)
+  assert.equal(program.featureCounts.infill, 5)
+  assert.equal(program.featureCounts.shell, 5)
+  assert.equal(program.featureCounts.support, 4)
+  assert.equal(program.featureCounts.adhesion, 2)
+  assert.equal(Object.values(program.featureCounts).reduce((sum, count) => sum + count, 0), program.extrusionMoveCount)
+})
+
+test('feature labels survive arc tessellation and retraction recovery without counting travel as deposited features', () => {
+  const program = parseGcode([
+    'M83', ';TYPE:Support', 'G1 X5 E1 F600', 'G1 E-2', 'G1 X15 E4',
+    ';TYPE:Bridge', 'G3 X25 Y0 I5 J0 E2', ';TYPE:Custom', 'G1 X30 E1',
+  ].join('\n'))
+  assert.deepEqual(program.moves.slice(0, 4).map(move => [move.feature, move.extruding]),
+    [['support', true], ['support', false], ['support', false], ['support', true]])
+  const arc = program.moves.slice(4, -1)
+  assert.ok(arc.length > 1 && arc.every(move => move.feature === 'shell' && move.extruding))
+  assert.equal(program.featureCounts.support, 2)
+  assert.equal(program.featureCounts.shell, arc.length)
+  assert.equal(program.featureCounts.unknown, 1)
+})
+
+test('layer markers advance only when material is deposited, including duplicate marker formats and Z-hops', () => {
+  const program = parseGcode([
+    'M83', ';LAYER:0', 'G0 Z0.2 F600', 'G1 X10 E1',
+    ';LAYER_CHANGE', ';LAYER:1', 'G0 Z0.4', 'G1 X20 E1',
+    'G0 Z1.4', 'G0 X25', 'G0 Z0.4', 'T1', 'G1 X30 E1',
+    ';CHANGE_LAYER', 'G0 Z0.6', 'G1 X40 E1',
+  ].join('\n'))
+  assert.deepEqual(program.moves.filter(move => move.extruding).map(move => move.layer), [0, 1, 1, 2])
+  assert.equal(program.moves[0].layer, -1, 'pre-print travel has no deposited layer')
+  const hop = program.moves.find(move => move.end.z === 1.4)
+  assert.equal(hop.layer, 1)
+  const transition = program.moves.find(move => !move.extruding && move.end.z === 0.6)
+  assert.equal(transition.layer, 1, 'the previous layer stays current until new deposition')
+})
+
+test('untagged layers follow extrusion height instead of travel hops or tools', () => {
+  const program = parseGcode([
+    'M83', 'G0 Z0.2 F600', 'G1 X10 E1',
+    'G0 Z1.2', 'G0 X15', 'G0 Z0.2', 'T1', 'G1 X20 E1',
+    'G0 Z0.4', 'G1 X30 E1', 'G0 Z0.6', 'G1 X40 E1',
+  ].join('\n'))
+  assert.deepEqual(program.moves.filter(move => move.extruding).map(move => move.layer), [0, 0, 1, 2])
 })

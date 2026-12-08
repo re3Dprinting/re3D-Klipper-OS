@@ -1,3 +1,5 @@
+import { readPrintMove } from './printMoveStore.js'
+
 // virtual_sdcard.file_position marks dispatched commands. The motion queue may
 // still be executing earlier ones. Match fresh XYZ inside a bounded portion of
 // that queue; never reveal a move beyond the printer's reported byte cursor.
@@ -9,14 +11,14 @@ function lastDispatchedMove(moves, filePosition) {
   let low = 0, high = moves.length
   while (low < high) {
     const mid = Math.floor((low + high) / 2)
-    if (moves[mid].sourceEndByte <= filePosition) low = mid + 1
+    if (readPrintMove(moves, mid).sourceEndByte <= filePosition) low = mid + 1
     else high = mid
   }
   return low - 1
 }
 
 function sampleMove(moves, moveIndex, progress, filePosition, source) {
-  const {start, end, startTime, endTime, tool} = moves[moveIndex]
+  const {start, end, startTime, endTime, tool} = readPrintMove(moves, moveIndex)
   const position = {
     x: start.x + (end.x - start.x) * progress,
     y: start.y + (end.y - start.y) * progress,
@@ -28,10 +30,10 @@ function sampleMove(moves, moveIndex, progress, filePosition, source) {
 function matchQueuedMove(moves, last, position, tool, previous) {
   const first = Math.max(0, last - MAX_LOOKBACK_MOVES + 1, previous?.moveIndex ?? 0)
   // A long last command may have only just begun; its duration is not queue lag.
-  const earliestTime = moves[last].startTime - LOOKBACK_SECONDS
+  const earliestTime = readPrintMove(moves, last).startTime - LOOKBACK_SECONDS
   let best = null, bestDistance = Infinity
   for (let i = last; i >= first; i--) {
-    const move = moves[i]
+    const move = readPrintMove(moves, i)
     if (move.endTime < earliestTime) break
     if (Number.isInteger(tool) && move.tool !== tool) continue
     const dx = move.end.x - move.start.x, dy = move.end.y - move.start.y, dz = move.end.z - move.start.z
@@ -64,10 +66,14 @@ export function sampleLivePrint(program, { filePosition, state, position, tool }
 
   const last = lastDispatchedMove(moves, filePosition)
   if (last < 0) return sampleMove(moves, 0, 0, filePosition, 'file')
+  const confirmed = previous?.source === 'position' ? previous : null
   if (position && Number.isFinite(position.x) && Number.isFinite(position.y) && Number.isFinite(position.z)) {
-    const match = matchQueuedMove(moves, last, position, tool, previous)
+    // A dispatch estimate is not a lower bound on executed motion.
+    const match = matchQueuedMove(moves, last, position, tool, confirmed)
     if (match) return sampleMove(moves, match.moveIndex, match.progress, filePosition, 'position')
+    return confirmed
   }
+  if (confirmed) return confirmed
   // A macro may park the head off the file path while the source cursor stays put.
   if (previous?.filePosition === filePosition) return previous
   return sampleMove(moves, last, 1, filePosition, 'file')

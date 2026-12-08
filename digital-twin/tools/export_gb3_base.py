@@ -97,7 +97,9 @@ FRONT_HINGE_BARS = (
 )
 NAMEPLATE = "[10174] "
 GB4_NAMEPLATE = "[12540] Name Plate Gigabot 4 [Machined]"
+TERABOT_NAMEPLATE = "[11677] "
 LOGO_PLATE = "[10929] "
+XLT_LOGO_PLATE = "[10927] "
 LIMIT_SWITCH = "[10201] "
 UNTAGGED_PRINTED_PARTS = (
     "[10257] ",  # Y motor mount
@@ -122,18 +124,18 @@ FINISHES = {
 
 def finish_for(part_name, group):
     part = part_name.casefold()
-    if group == "Bed" and part.startswith("[10455] "):
+    if group == "Bed" and part.startswith(("[10455] ", "[10457] ")):
         return "Build surface"
-    if part.startswith((X_BELT, Y_BELT, Z_BELT)):
+    if group in ("FrameBelts", "GantryBelts") or part.startswith((X_BELT, Y_BELT, Z_BELT)):
         return "Black drive belts"
     if part.startswith(CABLE_CHAIN_LINK):
         return "Black cable chains"
-    if re.search(r"swivel caster|v-groove wheel", part):
+    if re.search(r"(?:swivel|leveling) caster|v-groove wheel", part):
         return "Rubber wheels"
     if "[printed]" in part or part.startswith(UNTAGGED_PRINTED_PARTS):
         return "Black polycarbonate"
     if part.startswith(("[10138] ", "[10478] ", "[10479] ")) or re.search(
-        r"\bcover\b|\bstepper motor\b|\bidler wheel\b", part
+        r"\bcover\b|\b(?:stepper motor|nema \d+ stepper)\b|\bidler wheel\b", part
     ):
         return "Dark hardware"
     return "Satin aluminum"
@@ -158,19 +160,21 @@ def switch_shapes(shape):
         raise ValueError(f"Unexpected limit switch solids: {housing_count} housing, {contact_count} metal")
 
 
-def finished_shapes(part_name, group, shape):
+def finished_shapes(part_name, group, shape, *, precise=False):
     if part_name.startswith(LIMIT_SWITCH):
         yield from switch_shapes(shape)
         return
     finish = finish_for(part_name, group)
     is_gb4 = part_name == GB4_NAMEPLATE
-    if group != "Frame" or not (is_gb4 or part_name.startswith((NAMEPLATE, LOGO_PLATE))):
+    is_terabot = part_name.startswith(TERABOT_NAMEPLATE)
+    if group not in ("Frame", "FrontObstruction") or not (
+            is_gb4 or is_terabot or part_name.startswith((NAMEPLATE, LOGO_PLATE, XLT_LOGO_PLATE))):
         yield finish, shape
         return
 
-    black_background = is_gb4 or part_name.startswith(NAMEPLATE)
+    black_background = is_gb4 or is_terabot or part_name.startswith(NAMEPLATE)
     box = Bnd_Box()
-    add_bounds = BRepBndLib.AddOptimal_s if is_gb4 else BRepBndLib.Add_s
+    add_bounds = BRepBndLib.AddOptimal_s if is_gb4 or is_terabot or precise else BRepBndLib.Add_s
     add_bounds(shape, box, False)
     # The front faces -X; the lettering is engraved 0.020 in deep.
     engraving_x = box.CornerMin().X() + 0.508
@@ -189,9 +193,9 @@ def finished_shapes(part_name, group, shape):
         raise ValueError(f"No recessed engraving faces found in {part_name}")
 
 
-def make_materials(tool):
+def make_materials(tool, *, finishes=FINISHES):
     materials = {}
-    for finish, (color, metallic, roughness) in FINISHES.items():
+    for finish, (color, metallic, roughness) in finishes.items():
         pbr = XCAFDoc_VisMaterialPBR()
         pbr.BaseColor = Quantity_ColorRGBA(*color, 1.0)
         pbr.Metallic = metallic
@@ -248,12 +252,12 @@ def locate(root, path):
     return label, location
 
 
-def group_parts(root, group, paths):
+def group_parts(root, group, paths, *, belt_sources=BELT_SOURCES, carriage_path=X_CARRIAGE):
     for path in paths:
         # Enter the trolley base without walking the extruder assembly that contains it.
-        include = CARRIAGE_BRACKETS if path == X_CARRIAGE else ()
+        include = CARRIAGE_BRACKETS if path == carriage_path else ()
         yield from parts(*locate(root, path), include=include)
-    for path, belt_id, expected in BELT_SOURCES.get(group, ()):
+    for path, belt_id, expected in belt_sources.get(group, ()):
         label, location = locate(root, path)
         belts = [(instance, resolve(instance)) for instance in components(label)]
         belts = [(instance, part) for instance, part in belts if name(part).startswith(belt_id)]
@@ -331,12 +335,16 @@ def fff_toolhead_parts(root):
         yield part, BRepBuilderAPI_Transform(shape, mirror, True).Shape()
 
 
-def add_cable_chains(root, scene_tool, material_tool, material, assemblies, deflection):
-    for chain_name, parent, path, fixed_axis, fixed_extreme, count in CABLE_CHAINS:
+def add_cable_chains(root, scene_tool, material_tool, material, assemblies, deflection,
+                     *, chains=CABLE_CHAINS, transform=None, reroute=None,
+                     link_prefixes=(CABLE_CHAIN_LINK,)):
+    for chain_name, parent, path, fixed_axis, fixed_extreme, count in chains:
         links = []
-        for part, shape in parts(*locate(root, path), include=(CABLE_CHAIN_LINK,)):
-            if not part.startswith(CABLE_CHAIN_LINK):
+        for part, shape in parts(*locate(root, path), include=link_prefixes):
+            if not part.startswith(link_prefixes):
                 continue
+            if transform is not None:
+                shape = shape.Moved(transform)
             box = Bnd_Box()
             BRepBndLib.Add_s(shape, box, False)
             links.append((box.Center(), shape))
@@ -354,6 +362,8 @@ def add_cable_chains(root, scene_tool, material_tool, material, assemblies, defl
                 raise ValueError(f"{chain_name}: invalid link spacing at link {len(ordered) + 1}")
             ordered.append(shape)
             center = next_center
+        if reroute is not None:
+            ordered = reroute(chain_name, ordered)
 
         assembly = scene_tool.NewShape()
         TDataStd_Name.Set_s(assembly, TCollection_ExtendedString(chain_name))
@@ -368,7 +378,9 @@ def add_cable_chains(root, scene_tool, material_tool, material, assemblies, defl
         TDataStd_Name.Set_s(component, TCollection_ExtendedString(chain_name))
 
 
-def export(source, output, deflection, *, include_fff_toolhead=False, gb4_nameplate=None):
+def export(source, output, deflection, *, include_fff_toolhead=False, gb4_nameplate=None, layout=None):
+    groups = layout["groups"] if layout else GROUPS
+    expected_root = layout["root"] if layout else ROOT
     doc = document()
     reader = STEPCAFControl_Reader()
     reader.SetColorMode(False)
@@ -379,9 +391,11 @@ def export(source, output, deflection, *, include_fff_toolhead=False, gb4_namepl
     roots = Sequence_TDF_Label()
     tool.GetFreeShapes(roots)
     root = next((roots.Value(i) for i in range(1, roots.Length() + 1)
-                 if name(roots.Value(i)) == ROOT), None)
+                 if name(roots.Value(i)) == expected_root), None)
     if root is None:
-        raise ValueError(f"Expected assembly {ROOT!r}")
+        raise ValueError(f"Expected assembly {expected_root!r}")
+    if layout:
+        layout["initialize"](root)
 
     scene = document()
     scene_tool = XCAFDoc_DocumentTool.ShapeTool_s(scene.Main())
@@ -390,12 +404,16 @@ def export(source, output, deflection, *, include_fff_toolhead=False, gb4_namepl
     builder = BRep_Builder()
     bounds = {}
     assemblies = {}
-    for group, paths in GROUPS.items():
+    for group, paths in groups.items():
         compound = TopoDS_Compound()
         builder.MakeCompound(compound)
         finishes = {}
         count = 0
-        selected = group_parts(root, group, paths)
+        options = {"belt_sources": layout["belts"], "carriage_path": layout["carriage"]} if layout else {}
+        select = layout.get("select") if layout else None
+        selected = select(root, group, paths) if select else group_parts(root, group, paths, **options)
+        if layout:
+            selected = layout["prepare"](group, selected)
         if group == "Frame" and gb4_nameplate is not None:
             selected = gb4_nameplate_parts(selected, gb4_nameplate)
         if group == "Carriage" and include_fff_toolhead:
@@ -429,7 +447,11 @@ def export(source, output, deflection, *, include_fff_toolhead=False, gb4_namepl
 
     component = scene_tool.AddComponent(assemblies["Gantry"], assemblies["Carriage"], TopLoc_Location())
     TDataStd_Name.Set_s(component, TCollection_ExtendedString("Carriage"))
-    add_cable_chains(root, scene_tool, material_tool, materials["Black cable chains"], assemblies, deflection)
+    options = {"chains": layout["chains"], "transform": layout["transform"],
+               "reroute": layout.get("reroute")} if layout else {}
+    if layout and "link_prefixes" in layout:
+        options["link_prefixes"] = layout["link_prefixes"]
+    add_cable_chains(root, scene_tool, material_tool, materials["Black cable chains"], assemblies, deflection, **options)
     scene_tool.UpdateAssemblies()
 
     bed = bounds["Bed"]

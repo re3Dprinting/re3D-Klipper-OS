@@ -82,6 +82,20 @@ test('projected callouts avoid overlap, stay in the viewport, and hide off-scree
   assert.notEqual(layoutThermalCallouts(anchors, camera, 500, 422)[0].anchorX, first.anchorX)
 })
 
+test('FGF anchors require one explicit nozzle and remain carriage-local', () => {
+  const carriage = new Group()
+  carriage.userData = { process: 'fgf', nozzleTips: [[-0.175, 0.137, -0.445]] }
+  carriage.position.set(0.58, 0.42, -0.15)
+  carriage.updateMatrixWorld(true)
+  const [tip] = cadHotendAnchors(carriage)
+  assert.deepEqual(tip.toArray(), carriage.userData.nozzleTips[0])
+  assert.ok(carriage.localToWorld(tip.clone()).distanceTo(new Vector3(0.405, 0.557, -0.595)) < 1e-10)
+  for (const tips of [undefined, [], [[0, 0, 0], [1, 1, 1]], [[0, NaN, 0]], [[0, 0]]]) {
+    carriage.userData.nozzleTips = tips
+    assert.throws(() => cadHotendAnchors(carriage), /one explicit, finite nozzle tip/)
+  }
+})
+
 test('fan animation follows valid output, stops at zero, and never treats missing data as off', () => {
   const on = fanReadings({ part_cooling: { speed: 0.65 }, hotend_cooling: { speed: 0 } }, true)
   assert.equal(on[0].running, false)
@@ -96,6 +110,18 @@ test('fan animation follows valid output, stops at zero, and never treats missin
     assert.equal(fan.output, 'Unknown')
   }
   assert.ok(fanReadings({ part_cooling: { speed: 1 } }, false).every((fan) => !fan.running && fan.output === 'Unknown'))
+})
+
+test('fan icons stay readable at high RPM without scaling the reported telemetry', () => {
+  const channel = values => fanReadings({ part_cooling: values }, true)[1]
+  const readings = [120, 6500, 13000].map(rpm => channel({ rpm }))
+  const rates = readings.map(fan => 1 / parseFloat(fan.period))
+  assert.ok(rates[0] < rates[1] && rates[1] < rates[2])
+  assert.equal(rates[2], 1.5)
+  assert.deepEqual(readings.map(fan => fan.rpm), [120, 6500, 13000])
+  assert.equal(channel({ rpm: 26000 }).period, readings[2].period)
+  assert.equal(channel({ speed: 0.5, rated_rpm: 13000 }).period, readings[1].period)
+  assert.equal(channel({ speed: 0.5 }).period, readings[1].period)
 })
 
 test('hover identifies individual hotends, but not the bed, frame or empty space', () => {

@@ -3,10 +3,14 @@ import { Box3, Quaternion, Vector3 } from 'three'
 // Start on the straight lower run, after the fixed-end entry bend.
 const rollingRuns = { ChainX: { start: 12, axis: 2 }, ChainY: { start: 11, axis: 0 } }
 
+function planeNormalAxis(points) {
+  const { x, y, z } = new Box3().setFromPoints(points).getSize(new Vector3())
+  return x <= y && x <= z ? 0 : y <= z ? 1 : 2
+}
+
 export function solveCableChain(rest, lengths, displacement, rollingAxis) {
   const count = lengths.length
-  const { x, y, z } = new Box3().setFromPoints(rest).getSize(new Vector3())
-  const normal = x <= y && x <= z ? 0 : y <= z ? 1 : 2
+  const normal = planeNormalAxis(rest)
   const u = (normal + 1) % 3
   const v = (normal + 2) % 3
   const target = rest.at(-1).clone().add(displacement)
@@ -45,7 +49,7 @@ export function solveCableChain(rest, lengths, displacement, rollingAxis) {
 
   // Fit the moving endpoint by rotating fixed-length spans. Smoothing the angle
   // corrections spreads the bend across several links instead of folding one joint.
-  for (let pass = 0; pass < 24; pass++) {
+  for (let pass = 0; pass < 48; pass++) {
     const alongU = angles.map((angle, i) => radii[i] * Math.cos(angle))
     const alongV = angles.map((angle, i) => radii[i] * Math.sin(angle))
     const du = target.getComponent(u) - rest[0].getComponent(u) - alongU.reduce((a, b) => a + b, 0)
@@ -90,7 +94,14 @@ export function createCadCableChain(chain) {
   }
   const box = new Box3()
   const centers = links.map((link) => chain.worldToLocal(box.setFromObject(link, true).getCenter(new Vector3())))
-  const rolling = rollingRuns[chain.name]
+  const registered = chain.userData.rollingRun
+  if (registered !== undefined && (!registered || typeof registered !== 'object' ||
+      !Number.isInteger(registered.start) || registered.start < 0 ||
+      registered.start > links.length - 4 || !Number.isInteger(registered.axis) ||
+      registered.axis < 0 || registered.axis > 2)) {
+    throw new Error(`Invalid rolling run in ${chain.name}.`)
+  }
+  const rolling = registered ?? rollingRuns[chain.name]
   const fixedThrough = rolling?.start ?? 0
   if (fixedThrough && links.length < fixedThrough + 4) throw new Error(`Missing free links in ${chain.name}.`)
   const lengths = centers.slice(1).map((center, i) => center.distanceTo(centers[i]))
@@ -101,8 +112,11 @@ export function createCadCableChain(chain) {
     points[Math.min(i + 1, points.length - 1)], points[Math.max(0, i - 1)],
   ).normalize()
   const tangents = centers.map((_, i) => tangent(centers, i))
+  const hingeAxis = new Vector3().setComponent(planeNormalAxis(centers), 1)
+  const planarTangents = tangents.map(direction => direction.clone().projectOnPlane(hingeAxis).normalize())
   const rest = links.map((link) => ({ position: link.position.clone(), rotation: link.quaternion.clone() }))
   const rotation = new Quaternion()
+  const direction = new Vector3(), cross = new Vector3()
   const previousDisplacement = new Vector3()
   const freeCenters = centers.slice(fixedThrough)
   const freeLengths = lengths.slice(fixedThrough)
@@ -119,7 +133,13 @@ export function createCadCableChain(chain) {
         continue
       }
       const freeIndex = i - fixedThrough
-      rotation.setFromUnitVectors(tangents[i], tangent(points, freeIndex))
+      // Shortest 3D rotations can flip at opposite tangents when imported
+      // centers drift slightly out of plane. Real links turn only on the hinge.
+      direction.copy(tangent(points, freeIndex)).projectOnPlane(hingeAxis).normalize()
+      rotation.setFromAxisAngle(hingeAxis, Math.atan2(
+        cross.crossVectors(planarTangents[i], direction).dot(hingeAxis),
+        planarTangents[i].dot(direction),
+      ))
       links[i].quaternion.copy(rotation).multiply(rest[i].rotation)
       links[i].position.copy(rest[i].position).sub(centers[i]).applyQuaternion(rotation).add(points[freeIndex])
     }
