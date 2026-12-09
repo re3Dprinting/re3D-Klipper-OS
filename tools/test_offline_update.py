@@ -27,6 +27,7 @@ def load(name, path):
 
 offline = load("offline", ASSETS / "offline_update.py")
 builder = load("builder", ROOT / "tools/build_offline_update.py")
+twin_payload = load("twin_payload", ROOT / "tools/unpack_digital_twin.py")
 TARGET = {"distribution": "debian", "release": "12", "architecture": "armhf",
           "python_abi": "cpython-311-arm-linux-gnueabihf"}
 
@@ -48,6 +49,11 @@ class BundleTests(unittest.TestCase):
             path = self.image / "home/pi" / name
             path.mkdir(parents=True)
             (path / "built-file").write_text(f"built {name}\n")
+        twin = self.image / "opt/re3d-digital-twin"
+        (twin / "www/digital-twin").mkdir(parents=True)
+        (twin / "www/digital-twin/index.html").write_text("Built Digital Twin viewer")
+        (twin / "wheels").mkdir()
+        (twin / "wheels/websockets-fixture.whl").write_bytes(b"wheel fixture")
         private = self.image / "home/pi/printer_data/config"
         private.mkdir(parents=True)
         (private / "printer.cfg").write_text("printer settings must not be bundled")
@@ -99,6 +105,28 @@ class BundleTests(unittest.TestCase):
             "software.tar.gz", b"x" + entries["software.tar.gz"][1:]))
         self.assertRaisesRegex(ValueError, "Checksum mismatch",
                                offline.verify_bundle, self.bundle, TARGET)
+
+    def test_usb_contains_the_same_installable_digital_twin_payload_as_online(self):
+        _, stage = self.stage()
+        bundle = stage / "repo" / builder.TWIN_PAYLOAD
+        self.assertEqual(bundle.read_bytes(), (self.root / builder.TWIN_PAYLOAD).read_bytes())
+        installed = self.root / "twin"
+        twin_payload.unpack(bundle, installed)
+        self.assertEqual((installed / "www/digital-twin/index.html").read_text(),
+                         "Built Digital Twin viewer")
+        self.assertEqual((installed / "wheels/websockets-fixture.whl").read_bytes(), b"wheel fixture")
+
+    def test_digital_twin_payload_excludes_unexpected_entries_before_extracting(self):
+        bundle = self.root / builder.TWIN_PAYLOAD
+        for name in ("www/digital-twin/../../../escaped", "gateway/os_host.py"):
+            with self.subTest(name=name):
+                with tarfile.open(bundle, "w:gz") as archive:
+                    entry = tarfile.TarInfo(name)
+                    archive.addfile(entry)
+                installed = self.root / "twin"
+                with self.assertRaisesRegex(ValueError, "Digital Twin payload entry"):
+                    twin_payload.unpack(bundle, installed)
+                self.assertFalse(installed.exists())
 
     def test_duplicate_outer_members_and_unrecognized_payloads_are_rejected(self):
         with tarfile.open(self.bundle, "a") as archive:

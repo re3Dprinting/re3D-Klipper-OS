@@ -70,6 +70,12 @@ export function localViewerGateway(location) {
   return `ws://127.0.0.1:${port}/telemetry`
 }
 
+export function hostedViewerGateway(location) {
+  const url = new URL('/digital-twin/telemetry', location.origin)
+  url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return url.href
+}
+
 export class GatewayTelemetry {
   constructor(url){this.url=url}
   connect(onState,onStatus){

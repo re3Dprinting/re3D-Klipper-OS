@@ -13,6 +13,7 @@ from websockets.exceptions import InvalidStatus
 from gateway.simulator import initial_status
 from gateway.telemetry import Gateway, arguments, listen, machine_description, merge_status
 from gateway.jog import JogCalibration
+from gateway.os_host import OsGateway, PROXY_ORIGIN
 
 
 ORIGIN = "http://127.0.0.1:5173"
@@ -345,6 +346,38 @@ class GatewayTest(unittest.IsolatedAsyncioTestCase):
                 await viewer.send("unexpected message")
                 await asyncio.wait_for(viewer.wait_closed(), 3)
                 self.assertEqual(viewer.close_code, 1008)
+
+    async def test_os_gateway_allows_only_proxy_origin_and_no_motion_endpoints(self):
+        with TemporaryDirectory() as directory:
+            gateway = OsGateway(Path(directory) / ".master.cfg", "printer")
+            async with listen(gateway, 0, origins=[PROXY_ORIGIN]) as server:
+                for origin in (None, ORIGIN):
+                    with self.assertRaises(InvalidStatus) as rejected:
+                        await connect(url(server, "/telemetry"), origin=origin)
+                    self.assertEqual(rejected.exception.response.status_code, 403)
+                for path in ("/jog-xy", "/emergency-stop"):
+                    async with connect(url(server, path), origin=PROXY_ORIGIN) as viewer:
+                        await asyncio.wait_for(viewer.wait_closed(), 3)
+                        self.assertEqual(viewer.close_code, 1008)
+                        self.assertEqual(viewer.close_reason, "Unknown endpoint")
+
+    def test_os_gateway_updates_preview_from_printer_profile_and_live_travel(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / ".master.cfg"
+            gateway = OsGateway(path, "printer")
+            for process, previews in (("fff", ("configured", "xlt", "terabot")),
+                                      ("fgf", ("gbx", "gbx-xlt", "terabot-x"))):
+                for platform, preview in zip(("regular", "xlt", "terabot"), previews):
+                    path.write_text(f"[{process}]\nplatform_type={platform}\n", encoding="utf-8")
+                    machine = gateway.snapshot(0)["machine"]
+                    self.assertEqual((machine["id"], machine["variant"], machine["preview"]),
+                                     ("printer", platform, preview))
+            with self.assertLogs("gateway.os_host", level="WARNING"):
+                path.write_text("[fgf]\nplatform_type=unknown\n", encoding="utf-8")
+                self.assertEqual(gateway.snapshot(0)["machine"]["preview"], "terabot-x")
+            merge_status(gateway.status, {"toolhead": {"axis_minimum": [-5, 0, 0, 0],
+                                                       "axis_maximum": [890, 907, 800, 0]}})
+            self.assertEqual(gateway.snapshot(0)["machine"]["volume"], {"x": 895, "y": 907, "z": 800})
 
     def test_missing_and_invalid_values_remain_unknown(self):
         gateway = Gateway("", MACHINE)

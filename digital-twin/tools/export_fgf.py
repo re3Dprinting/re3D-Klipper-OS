@@ -565,9 +565,12 @@ def native_reference(root, base, nameplate_source, variant):
         raise ValueError("GBX reference and Regular base do not share the build-surface datum")
     y_fixed, y_moving = [], []
     motor_positions = {}
+    y_belt = cad.XLT_Y_BELT if extended else cad.Y_BELT
     for side in ("Left", "Right"):
         native = native_parts((rail_root, f"GBX {'XLT' if extended else 'Reg.'} {side} Y Rail"),
-                              include=("[10066] ", "[10067] ", "[11347] "))
+                              include=(y_belt, "[11347] "))
+        if sum(part.startswith(y_belt) for part, _ in native) != 1:
+            raise ValueError(f"Expected one native {side} Y belt")
         blocks = [(part, shape) for part, shape in native if part.startswith("[11367_11368] ")]
         if len(blocks) != 2 or sum(part.startswith("[11693] ") for part, _ in native) != 1:
             raise ValueError(f"Expected two bearing blocks and one native {side} Y guide")

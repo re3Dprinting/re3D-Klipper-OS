@@ -6,7 +6,7 @@ A ready-to-flash Raspberry Pi operating system built around re:3D's large-format
 
 Based on Debian Bookworm, [FullPageOS](https://github.com/guysoft/FullPageOS), and [CustomPiOS](https://github.com/guysoft/CustomPiOS), with fresh images built by GitHub Actions on every push.
 
-For the standalone, browser-only Gigabot 4 visualization preview, see [Digital Twin](./digital-twin/README.md). It is not part of the Raspberry Pi image or touchscreen.
+New images and Configurator updates host the read-only [Digital Twin](./digital-twin/README.md#hosted-on-re3d-os) at `/digital-twin/` on the Mainsail address. It starts at boot and follows the printer interface's access settings. It does not replace the touchscreen.
 
 ## Features
 

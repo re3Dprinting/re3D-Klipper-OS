@@ -1,6 +1,16 @@
 # re:3D OS — Gigabot 4 Digital Twin Preview
 
-A standalone Vue 3 + Vite + Three.js dashboard for remote browsers, outside the Raspberry Pi image and touchscreen. It uses mock telemetry by default and has no printer controls.
+A Vue 3 + Vite + Three.js dashboard for remote browsers. New Raspberry Pi images host a read-only live viewer; the standalone development viewer uses mock telemetry by default.
+
+## Hosted on re:3D OS
+
+On a new image, open `/digital-twin/` on the same address and port as Mainsail (for example, `https://printer.local/digital-twin/`). It follows the existing printer interface's authentication settings. **Automatic** selects the CAD for the printer's configured profile. The live position is an approximate CAD visualization, not a calibration or clearance check. The viewer can read telemetry and the active print's G-code; it cannot control the printer. Local G-code playback still runs in the browser.
+
+On an existing re:3D OS printer, run the Configurator's **online update** on a branch with a published Digital Twin bundle, or run its **USB update** with a newer `re3d-os-update.tar`. After the normal updater reboot, open `/digital-twin/`. Online updates install the prebuilt bundle for the exact checked-out commit; if that build has not published yet, the updater stops before changing the running installation. The USB update carries the viewer and Python wheels and does not need internet access. Neither path needs Node.js on the printer.
+
+For local Linux image builds, install Node.js 24 and npm on the build host before running the usual CustomPiOS build. From `src`, run `sudo env "PATH=$PATH" bash ./build_dist` after setting up the base image and CustomPiOS paths. The script builds and stages the static viewer; the image installs the pinned Python requirements and enables `re3d-digital-twin.service`. The USB bundle builder also emits `re3d-digital-twin.tar.gz` next to the update tarball; CI publishes that same payload for online updates.
+
+If the page loads but telemetry stays disconnected, check `systemctl status re3d-digital-twin.service` and `journalctl -u re3d-digital-twin.service -b` on the printer. The gateway only listens on `127.0.0.1:8765`; use the Mainsail URL, not that port, from a browser.
 
 ## Run
 
@@ -182,6 +192,8 @@ The Y route borrows the Regular GBX chain geometry, both end brackets and the un
 The exporter requires each length-adapted X/Y rail, guide and belt to be one valid connected solid. It checks stock chain-support/runway, arm/thrust-plate/end-bracket and fixed Y mount/post seating within 0.05 mm, and preserves the native moving Y bracket clearance. Tests compare the X connection against Regular GBX, verify the X/Y profile spans and guide surfaces, check all six bearing blocks remain within their guides, and sweep both chains through 900 mm for anchors, unchanged link dimensions, pitch and continuous hinge motion. These checks are not whole-machine collision certification. All adapted placements remain approximate; mounting holes, fastener registration, cable bend requirements and full-machine clearance remain unverified.
 
 GBX previews register one explicit T0 nozzle. Files using another tool or moves outside the reduced Z clearance are rejected with a visible message; out-of-range live poses hold instead of passing the bed through the nozzle or beyond its preview travel. Physical jog controls are unavailable for these previews. Selecting an FGF model does not reconfigure the printer, change its reported identity or travel limits, or send commands.
+
+Both native `[10067]` Y-axis drive belts on the GBX XLT use the black drive-belt finish, separate from the aluminum runways.
 
 All three GBX toolheads use the same dark finish as the motor casings for the three `[12637]` heater sleeves/cuffs, and darker steel for the `[12288]` screw, contrasting with the neutral aluminum body. These are illustrative part-identification finishes, not temperature indicators or claims about physical material. Geometry remains opaque, so internal screw sections stay hidden by the barrel.
 

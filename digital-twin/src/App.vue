@@ -3,7 +3,7 @@
   <main class="main">
     <header class="header">
       <div class="header-identity">
-        <img class="brand-logo" src="/re3d-logo.svg" alt="re:3D" width="104" height="36">
+        <img class="brand-logo" :src="brandLogoUrl" alt="re:3D" width="104" height="36">
         <div class="header-title">
           <h1>Digital Twin</h1>
           <span class="header-machine">{{ offlineSimulation ? sceneMachine.name : sceneMachine.id }}</span>
@@ -127,16 +127,19 @@
 <script setup>
 import {computed,ref,shallowRef,watch,onMounted,onBeforeUnmount} from 'vue'
 import TwinScene from './components/TwinScene.vue'
-import {MockTelemetry,GatewayTelemetry,emptyTelemetry,formatDuration,requestPrinterAction,localViewerGateway,drivePitches,createLiveDriveReader} from './lib/telemetry.js'
+import {MockTelemetry,GatewayTelemetry,emptyTelemetry,formatDuration,requestPrinterAction,localViewerGateway,hostedViewerGateway,drivePitches,createLiveDriveReader} from './lib/telemetry.js'
 import { DRIVE_SAMPLE_HOLD_MS } from './lib/extruderDrive.js'
 import {samplePlayback} from './lib/gcodePlayback.js'
 import {readPrintMove} from './lib/printMoveStore.js'
 import {createLivePrintTracker,liveJobMetrics,measuredPrintPosition} from './lib/livePrintJob.js'
 import {printerModels,simulationProfile} from './lib/printerModels.js'
 const offlineSimulation = import.meta.env.VITE_OFFLINE_SIMULATOR === 'true'
-const configuredGateway = offlineSimulation ? null : import.meta.env.VITE_TELEMETRY_WS_URL
+const osHosted = import.meta.env.MODE === 're3d-os'
+const brandLogoUrl = `${import.meta.env.BASE_URL}re3d-logo.svg`
+const configuredGateway = offlineSimulation ? null : osHosted
+  ? hostedViewerGateway(globalThis.location) : import.meta.env.VITE_TELEMETRY_WS_URL
 const gateway = offlineSimulation ? null : configuredGateway || localViewerGateway(globalThis.location)
-const configuredCadUrl = offlineSimulation ? null : import.meta.env.VITE_GB4_CAD_URL
+const configuredCadUrl = offlineSimulation || osHosted ? null : import.meta.env.VITE_GB4_CAD_URL
 const configuredCadLabel = !configuredCadUrl || configuredCadUrl === '/cad/gigabot-4-regular.glb' ? 'GB4 Regular' : 'Configured model'
 const requestedCadModel = new URLSearchParams(globalThis.location.search).get('model')
 const fgfModels = Object.fromEntries(Object.entries(printerModels).filter(([, model]) => model.process === 'fgf'))
@@ -151,14 +154,15 @@ watch(selectedCadModel, model => {
   globalThis.history.replaceState(globalThis.history.state, '', url)
 })
 const activeCadModel = computed(() => selectedCadModel.value === 'auto'
-  ? offlineSimulation ? 'configured' : ['xlt', 'terabot'].includes(sceneMachine.value.variant)
+  ? offlineSimulation ? 'configured' : Object.hasOwn(printerModels, sceneMachine.value.preview) ? sceneMachine.value.preview
+    : ['xlt', 'terabot'].includes(sceneMachine.value.variant)
     ? sceneMachine.value.variant : 'configured' : selectedCadModel.value)
 const fgfSelected = computed(() => Boolean(fgfModels[activeCadModel.value]))
-const cadUrl = computed(() => fgfModels[activeCadModel.value]?.url ?? (activeCadModel.value === 'terabot' ? '/cad/terabot.glb'
-  : activeCadModel.value === 'xlt' ? '/cad/gigabot-4-xlt.glb' : configuredCadUrl ?? '/cad/gigabot-4-regular.glb'))
+const cadUrl = computed(() => activeCadModel.value === 'configured' && configuredCadUrl
+  ? configuredCadUrl : `${import.meta.env.BASE_URL}${printerModels[activeCadModel.value].url.slice(1)}`)
 const cadLabel = computed(() => fgfModels[activeCadModel.value]?.label.toUpperCase() ?? (activeCadModel.value === 'terabot' ? 'TERABOT'
   : activeCadModel.value === 'xlt' ? 'GIGABOT 4 XLT' : configuredCadLabel.toUpperCase()))
-const approximateLiveCad = import.meta.env.VITE_GB4_APPROXIMATE_LIVE === 'true'
+const approximateLiveCad = !osHosted && import.meta.env.VITE_GB4_APPROXIMATE_LIVE === 'true'
 const xyControlsEnabled = false
 const sourceDemo = !offlineSimulation && !gateway
 const state = ref(emptyTelemetry())
@@ -357,6 +361,11 @@ const hasPose = computed(() => streaming.value && !!state.value.motion.position
   && typeof state.value.motion.homed_axes === 'string'
   && ['x','y','z'].every(axis => state.value.motion.homed_axes.includes(axis)))
 const cadTelemetryStatus = computed(() => {
+  if (osHosted) {
+    if (!streaming.value || state.value.source !== 'moonraker') return 'waiting'
+    if (state.value.machine.preview !== activeCadModel.value) return 'uncalibrated'
+    return hasPose.value ? 'approximate-live' : 'waiting'
+  }
   if (!streaming.value || !['GB4', 'Terabot'].includes(state.value.machine.model)) return 'waiting'
   if (sourceDemo || state.value.source === 'simulated-moonraker') return hasPose.value ? 'simulated' : 'waiting'
   if ((!approximateLiveCad && !state.value.xy_jog_points) || state.value.source !== 'moonraker') return 'uncalibrated'

@@ -110,6 +110,16 @@ jobs:
       - name: Update CustomPiOS Paths
         run: cd repository/src && ../../CustomPiOS/src/update-custompios-paths
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Test printer web interface proxy
+        working-directory: repository
+        run: |
+          sudo apt-get -o Acquire::Retries=5 install -y nginx
+          RE3D_TEST_NGINX=/usr/sbin/nginx python3 -m unittest tools.test_nginx_interface_auth
+
       - name: Test offline update tooling
         working-directory: repository
         env:
@@ -137,7 +147,7 @@ jobs:
         run: |
           sudo modprobe loop
           cd repository/src
-          sudo bash -x ./build_dist
+          sudo env "PATH=$PATH" bash -x ./build_dist
 
       - name: Move Output
         run: |
@@ -171,6 +181,15 @@ jobs:
           path: |
             re3d-os-update.tar
             re3d-os-update.tar.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload Digital Twin online update bundle
+        if: ${{ steps.build-usb.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: re3d-digital-twin-update
+          path: re3d-digital-twin.tar.gz
           if-no-files-found: error
           compression-level: 0
 
@@ -214,3 +233,33 @@ jobs:
         run: |
           echo "::error::Offline USB artifact failed. See its build/upload step; the image upload was still attempted."
           exit 1
+
+  publish-digital-twin-update:
+    if: github.repository == 're3Dprinting/re3D-Klipper-OS'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: re3d-digital-twin-update
+      - name: Publish commit-specific Digital Twin bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="digital-twin-${GITHUB_SHA}"
+          if release=$(gh release view "$tag" --json assets,isDraft); then
+            if ! jq -e '.assets | any(.name == "re3d-digital-twin.tar.gz")' <<< "$release" >/dev/null; then
+              gh release upload "$tag" re3d-digital-twin.tar.gz
+            fi
+            if jq -e '.isDraft' <<< "$release" >/dev/null; then
+              gh release edit "$tag" --draft=false --prerelease --latest=false
+            fi
+          else
+            gh release create "$tag" re3d-digital-twin.tar.gz \
+              --target "$GITHUB_SHA" --title "Digital Twin update ${GITHUB_SHA:0:12}" \
+              --notes "Prebuilt Digital Twin for the re:3D OS updater at ${GITHUB_SHA}." \
+              --prerelease --latest=false
+          fi

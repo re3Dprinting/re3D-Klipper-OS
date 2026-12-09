@@ -1,9 +1,30 @@
+set -e
+
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+
+TWIN="$DIR/../digital-twin"
+TWIN_PAYLOAD="$DIR/modules/fullpageos/filesystem/opt/re3d-digital-twin-image.tar"
+if [[ -e "$TWIN_PAYLOAD" ]]; then
+  echo "Digital Twin image payload already exists: $TWIN_PAYLOAD" >&2
+  exit 1
+fi
+if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then
+  npm_user=(runuser -u "$SUDO_USER" -- env "PATH=$PATH")
+else
+  npm_user=()
+fi
+"${npm_user[@]}" npm --prefix "$TWIN" ci
+"${npm_user[@]}" npm --prefix "$TWIN" run build -- --mode re3d-os
+trap 'rm -f -- "$TWIN_PAYLOAD"' EXIT
+tar --owner=0 --group=0 -cf "$TWIN_PAYLOAD" \
+  -C "$TWIN" gateway/os_host.py gateway/telemetry.py gateway/active_gcode.py \
+  gateway/extruder_drives.py gateway/jog.py gateway/requirements.txt \
+  --transform='s|^os-dist|www/digital-twin|' os-dist
 
 export DIST_PATH=${DIR}
 export CUSTOM_PI_OS_PATH=$(<${DIR}/custompios_path)
 export PATH=$PATH:$CUSTOM_PI_OS_PATH
 echo ${CUSTOM_PI_OS_PATH}
 
-${CUSTOM_PI_OS_PATH}/build_custom_os $@
+"${CUSTOM_PI_OS_PATH}/build_custom_os" "$@"
 

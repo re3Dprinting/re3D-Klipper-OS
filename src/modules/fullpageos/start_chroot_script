@@ -657,7 +657,18 @@ EOF
 sudo -u "${BASE_USER}" mkdir -p /home/"${BASE_USER}"/mainsail
 rm -f /etc/nginx/sites-enabled/default || true
 ln -sf /etc/nginx/sites-available/mainsail /etc/nginx/sites-enabled/mainsail
+install -D -m 0644 /opt/mconfig/nginx/digital-twin.conf /etc/nginx/re3d-digital-twin.d/viewer.conf
 bash /opt/mconfig/install_auth.sh image
+install -d -m 0755 /opt/re3d-digital-twin
+tar -xf /opt/re3d-digital-twin-image.tar -C /opt/re3d-digital-twin
+rm /opt/re3d-digital-twin-image.tar
+python3 -m venv /opt/re3d-digital-twin/venv
+/opt/re3d-digital-twin/venv/bin/python -m pip download --only-binary=:all: \
+  --dest /opt/re3d-digital-twin/wheels -r /opt/re3d-digital-twin/gateway/requirements.txt
+/opt/re3d-digital-twin/venv/bin/python -m pip install --no-index \
+  --find-links /opt/re3d-digital-twin/wheels -r /opt/re3d-digital-twin/gateway/requirements.txt
+sed -i "s|REPLACE_USER|${BASE_USER}|g" /etc/systemd/system/re3d-digital-twin.service
+systemctl enable re3d-digital-twin.service
 
 sudo -u "${BASE_USER}" bash -lc '
   set -e

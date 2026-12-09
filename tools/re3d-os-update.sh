@@ -106,6 +106,11 @@ if [ "${OFFLINE}" -eq 0 ] && [ ! -d "${REPO_DIR}/.git" ]; then
   exit 1
 fi
 
+log "${LOG_TAG} Installing the Digital Twin viewer..."
+twin_mode=online
+if [ "${OFFLINE}" -eq 1 ]; then twin_mode=offline; fi
+bash "${REPO_DIR}/tools/install-digital-twin.sh" "${REPO_DIR}" "${twin_mode}" 2>&1 | tee -a "${LOG_FILE}"
+
 # ---------- Bundled bed cycling: add missing files only ----------
 if [ -d "${SRC_BED_CYCLING}" ]; then
   if [ -L "${DST_BED_CYCLING}" ] || { [ -e "${DST_BED_CYCLING}" ] && [ ! -d "${DST_BED_CYCLING}" ]; }; then
@@ -187,6 +192,8 @@ if [ -d "${SRC_SYSTEMD}" ]; then
   _RELOAD_NEEDED=0
   while IFS= read -r -d '' svc_file; do
     svc_name="$(basename "$svc_file")"
+    # The viewer installer deploys this template with the runtime user filled in.
+    if [ "$svc_name" = re3d-digital-twin.service ]; then continue; fi
     dst="/etc/systemd/system/${svc_name}"
     if ! cmp -s "$svc_file" "$dst" 2>/dev/null; then
       install -m 0644 -o root -g root "$svc_file" "$dst" || { log "${LOG_TAG} WARNING: failed to install ${svc_name}, skipping"; continue; }

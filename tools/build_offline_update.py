@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -18,6 +19,7 @@ spec = importlib.util.spec_from_file_location(
 )
 offline = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(offline)
+TWIN_PAYLOAD = "re3d-digital-twin.tar.gz"
 
 
 def pack_tree(archive, source, name):
@@ -45,12 +47,38 @@ def describe(path, kind):
     return {"size": path.stat().st_size, "unpacked_size": size, "sha256": checksum}
 
 
+def pack_digital_twin(image_root, output):
+    twin = image_root / "opt/re3d-digital-twin"
+    viewer = twin / "www/digital-twin"
+    wheels = sorted((twin / "wheels").glob("*.whl"))
+    if not (viewer / "index.html").is_file() or not wheels:
+        raise ValueError("Built image is missing the Digital Twin viewer or Python wheels.")
+    with tarfile.open(output, "w:gz", compresslevel=1) as archive:
+        pack_tree(archive, viewer, "www/digital-twin")
+        for wheel in wheels:
+            pack_tree(archive, wheel, f"wheels/{wheel.name}")
+
+
+def pack_repo(git, twin, output):
+    # Keep the existing USB format readable by updaters already on printers.
+    with subprocess.Popen([*git, "archive", "--format=tar", "HEAD"],
+                          stdout=subprocess.PIPE) as process:
+        with tarfile.open(fileobj=process.stdout, mode="r|") as source, \
+                tarfile.open(output, "w:gz", compresslevel=1) as archive:
+            for member in source:
+                archive.addfile(member, source.extractfile(member) if member.isfile() else None)
+            pack_tree(archive, twin, TWIN_PAYLOAD)
+        if process.wait():
+            raise RuntimeError("Could not archive the OS source at HEAD.")
+
+
 def build(image_root, packages, target, output):
     with tempfile.TemporaryDirectory(prefix="re3d-bundle-", dir=output.parent) as directory:
         work = Path(directory)
         git = ["git", "-c", f"safe.directory={ROOT}", "-C", str(ROOT)]
-        subprocess.run([*git, "archive", "--format=tar.gz",
-                        "-o", str(work / "repo.tar.gz"), "HEAD"], check=True)
+        twin = work / TWIN_PAYLOAD
+        pack_digital_twin(image_root, twin)
+        pack_repo(git, twin, work / "repo.tar.gz")
         with tarfile.open(work / "software.tar.gz", "w:gz", compresslevel=1) as archive:
             for name in offline.SOFTWARE:
                 source = image_root / "home/pi" / name
@@ -82,6 +110,7 @@ def build(image_root, packages, target, output):
                 archive.add(work / name, arcname=name, recursive=False)
         offline.verify_bundle(temporary, target)
         temporary.replace(output)
+        shutil.move(twin, output.with_name(TWIN_PAYLOAD))
     with output.open("rb") as stream:
         checksum = offline.digest(stream)
     output.with_suffix(output.suffix + ".sha256").write_text(

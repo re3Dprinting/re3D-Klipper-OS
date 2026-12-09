@@ -6,5 +6,6 @@ src/vagrant/.vagrant/*
 src/vagrant/*.log
 src/workspace/*
 src/workspace*/*
+src/modules/fullpageos/filesystem/opt/re3d-digital-twin-image.tar
 src/variants/*
 !src/variants/no-acceleration

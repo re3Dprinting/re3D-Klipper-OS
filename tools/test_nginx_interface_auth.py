@@ -27,8 +27,12 @@ spec.loader.exec_module(auth)
 
 class Backend(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = (f"<html><body>backend {self.path}</body></html>" if self.path == "/"
-                else "backend " + self.path).encode()
+        if self.path.split("?")[0] in ("/telemetry", "/active-gcode"):
+            body = json.dumps([self.path, self.headers.get("Origin"),
+                               self.headers.get("Upgrade"), self.headers.get("Connection")]).encode()
+        else:
+            body = (f"<html><body>backend {self.path}</body></html>" if self.path == "/"
+                    else "backend " + self.path).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html" if self.path == "/" else "text/plain")
         self.send_header("Content-Length", str(len(body)))
@@ -73,9 +77,13 @@ class NginxAuthTests(unittest.TestCase):
         (cls.work / "temp").mkdir()
         (cls.work / "html").mkdir()
         (cls.work / "html/index.html").write_text("<html><body>printer interface</body></html>")
+        (cls.work / "html/digital-twin").mkdir()
+        (cls.work / "html/digital-twin/index.html").write_text("<html><body>Digital Twin</body></html>")
+        (cls.work / "re3d-digital-twin.d").mkdir()
 
         def adapt(text):
             return (text.replace("/etc/nginx/re3d-auth/", cls.work.as_posix() + "/")
+                    .replace("/etc/nginx/re3d-digital-twin.d/", cls.work.as_posix() + "/re3d-digital-twin.d/")
                     .replace("/etc/re3d-auth/", cls.work.as_posix() + "/")
                     .replace("127.0.0.1:8090", f"127.0.0.1:{cls.auth.server_port}")
                     .replace("127.0.0.1:8085", f"127.0.0.1:{cls.backend.server_port}")
@@ -89,6 +97,10 @@ class NginxAuthTests(unittest.TestCase):
 
         for name in ("common", "mainsail", "configurator", "maps"):
             (cls.work / f"{name}.conf").write_text(adapt((ASSETS / f"nginx/{name}.conf").read_text()))
+        twin = (ASSETS / "nginx/digital-twin.conf").read_text()
+        (cls.work / "re3d-digital-twin.d/viewer.conf").write_text(twin
+            .replace("/opt/re3d-digital-twin/www", (cls.work / "html").as_posix())
+            .replace("127.0.0.1:8765", f"127.0.0.1:{cls.backend.server_port}"))
         build = (ROOT / "src/modules/fullpageos/start_chroot_script").read_text()
         main = re.search(r"cat >/etc/nginx/sites-available/mainsail <<EOF\n(.*?)\nEOF",
                          build, re.S)[1].replace("\\$", "$")
@@ -99,13 +111,18 @@ class NginxAuthTests(unittest.TestCase):
         upstreams = "\n".join(f"upstream {name} {{ server 127.0.0.1:{cls.backend.server_port}; }}"
                               for name in ("apiserver", "mjpgstreamer1", "mjpgstreamer2",
                                            "mjpgstreamer3", "mjpgstreamer4"))
+        temp_paths = "".join(f"{name}_temp_path {cls.work.as_posix()}/temp/{name};\n"
+                             for name in ("client_body", "proxy", "fastcgi", "uwsgi", "scgi"))
         config = (f"daemon off;\nmaster_process on;\npid {cls.work.as_posix()}/nginx.pid;\n"
+                  f"error_log {cls.work.as_posix()}/logs/error.log;\n"
                   "events {}\nhttp {\ntypes { text/html html; }\n" + upstreams +
+                  f"\naccess_log {cls.work.as_posix()}/logs/access.log;\n" + temp_paths +
                   "\nmap $http_upgrade $connection_upgrade { default upgrade; '' close; }\n" +
                   (cls.work / "maps.conf").read_text() + main +
                   "\n" + (cls.work / "configurator.conf").read_text() + "\n}\n")
         (cls.work / "nginx.conf").write_text(config)
-        command = [os.environ["RE3D_TEST_NGINX"], "-p", str(cls.work) + os.sep,
+        command = [os.environ["RE3D_TEST_NGINX"], "-e", str(cls.work / "logs/error.log"),
+                   "-p", str(cls.work) + os.sep,
                    "-c", str(cls.work / "nginx.conf")]
         check = subprocess.run(command + ["-t"], capture_output=True, text=True)
         if check.returncode:
@@ -282,6 +299,26 @@ class NginxAuthTests(unittest.TestCase):
                 self.assertEqual(headers["Content-Type"], "font/ttf")
                 self.assertNotIn("Set-Cookie", headers)
                 self.assertEqual(self.request(port)[0], 302)
+
+    def test_digital_twin_uses_mainsail_auth_and_proxies_only_same_origin(self):
+        cookie = self.enable()
+        for port in (self.http, self.https):
+            self.assertEqual(self.request(port, "/digital-twin/")[0], 302)
+            status, body, _ = self.request(port, "/digital-twin/", cookie=cookie)
+            self.assertEqual(status, 200)
+            self.assertIn(b"Digital Twin", body)
+            for path in ("/telemetry", "/active-gcode?job=print%2F1"):
+                with self.subTest(port=port, path=path):
+                    route = "/digital-twin" + path
+                    self.assertEqual(self.request(port, route, Upgrade="websocket")[0], 302)
+                    for origin in ("", "https://other.example"):
+                        self.assertEqual(self.request(port, route, cookie=cookie, Origin=origin,
+                                                      Upgrade="websocket")[0], 403)
+                    status, body, _ = self.request(port, route, cookie=cookie, Upgrade="websocket")
+                    self.assertEqual(status, 200)
+                    self.assertEqual(json.loads(body),
+                                     [path, "http://re3d-digital-twin.local", "websocket", "upgrade"])
+            self.assertEqual(self.request(port, "/digital-twin/xy-jog", cookie=cookie)[0], 404)
 
     def test_login_change_disable_and_local_management_through_nginx(self):
         self.enable()

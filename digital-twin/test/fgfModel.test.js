@@ -351,6 +351,32 @@ test(`native ${variant} GBX chains retain reference links, end mounts and smooth
 })
 }
 
+test('GBX XLT renders both native Y belts in black while the runways stay aluminum', async () => {
+  const model = await loadModel('gigabot-x-xlt')
+  const rails = model.getObjectByName('NativeYRails')
+  assert.equal(rails.parent.name, 'Frame')
+  assert.equal(rails.userData.sourceParts.filter(part => part.startsWith('[10067] ')).length, 2)
+  const belts = rails.children.find(mesh => mesh.userData.name === 'Black drive belts')
+  assert.ok(belts?.isMesh)
+  assert.ok(Math.max(...belts.material.color.toArray()) < 0.02)
+  assert.equal(belts.material.metalness, 0)
+  const middle = new Box3().setFromObject(belts, true).getCenter(new Vector3()).z
+  const sides = [new Box3(), new Box3()]
+  const point = new Vector3(), positions = belts.geometry.attributes.position
+  for (let i = 0; i < positions.count; i++) {
+    point.fromBufferAttribute(positions, i).applyMatrix4(belts.matrixWorld)
+    sides[point.z < middle ? 0 : 1].expandByPoint(point)
+  }
+  assert.ok(sides[1].min.z - sides[0].max.z > 0.7, 'the belts sit on opposite runways')
+  for (const side of sides) {
+    const size = side.getSize(new Vector3())
+    assert.ok(size.x > 0.93 && size.y < 0.03 && size.z < 0.01,
+      'each black belt runs the full length without recoloring its runway')
+  }
+  const aluminum = rails.children.find(mesh => mesh.userData.name === 'Satin aluminum')
+  assert.ok(aluminum.material.color.r > 0.5)
+})
+
 test('XLT Y-chain adaptation translates unscaled Regular links and mounts together to the native datum', async () => {
   const [regular, model] = await Promise.all([loadModel('gigabot-x'), loadModel('gigabot-x-xlt')])
   const sourceBounds = regular.getObjectByName('Carriage').userData.mountReferenceBounds

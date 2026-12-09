@@ -2,6 +2,7 @@ node_modules/
 .vite/
 dist/
 desktop-dist/
+os-dist/
 release/**
 !release/**/
 !release/**/*.exe

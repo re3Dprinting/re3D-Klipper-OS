@@ -3,6 +3,14 @@ import assert from 'node:assert/strict'
 import { parseGcode } from '../src/lib/gcodePlayback.js'
 import { createLivePrintTracker, readActiveGcode } from '../src/lib/livePrintJob.js'
 import { createPrintToolpath } from '../src/lib/twinToolpath.js'
+import { hostedViewerGateway } from '../src/lib/telemetry.js'
+
+test('the OS viewer uses a same-origin WebSocket with the printer interface port', () => {
+  assert.equal(hostedViewerGateway(new URL('http://printer.local:8080/digital-twin/?model=xlt')),
+    'ws://printer.local:8080/digital-twin/telemetry')
+  assert.equal(hostedViewerGateway(new URL('https://printer.local/digital-twin/')),
+    'wss://printer.local/digital-twin/telemetry')
+})
 
 test('a live job joins mid-print, pauses, and deposits on the selected tool as byte updates arrive', async () => {
   const lines = ['; pièce', 'G90', 'M83', 'G0 X100 Y100 Z0.4 F6000',

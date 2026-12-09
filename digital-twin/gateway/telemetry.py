@@ -512,8 +512,8 @@ class Gateway:
             self.publish_events.discard(changed)
 
 
-def listen(gateway, port):
-    return serve(gateway.viewer, "127.0.0.1", port, origins=LOCAL_ORIGINS, max_size=1024,
+def listen(gateway, port, *, origins=LOCAL_ORIGINS):
+    return serve(gateway.viewer, "127.0.0.1", port, origins=origins, max_size=1024,
                  max_queue=1, write_limit=4096, close_timeout=1, compression=None)
 
 
