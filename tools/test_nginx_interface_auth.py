@@ -301,8 +301,14 @@ class NginxAuthTests(unittest.TestCase):
                 self.assertEqual(self.request(port)[0], 302)
 
     def test_digital_twin_uses_mainsail_auth_and_proxies_only_same_origin(self):
-        cookie = self.enable()
+        secure_cookie = self.enable()
         for port in (self.http, self.https):
+            if port == self.http:
+                status, _, headers = self.request(port, "/auth/login", {"password": "long test password"})
+                self.assertEqual(status, 200)
+                cookie = headers["Set-Cookie"].split(";")[0]
+            else:
+                cookie = secure_cookie
             self.assertEqual(self.request(port, "/digital-twin/")[0], 302)
             status, body, _ = self.request(port, "/digital-twin/", cookie=cookie)
             self.assertEqual(status, 200)
