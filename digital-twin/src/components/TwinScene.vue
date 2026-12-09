@@ -964,7 +964,7 @@ function drawCad(now) {
     const inspectPrint = viewMode.value === 'PRINT'
     const ratio = renderResolution.observe(now, moving || fansTurning || gearsTurning || Boolean(props.program && now - simulationAdvancedAt < 100), inspectPrint)
     if (ratio !== null) renderer.setPixelRatio(ratio)
-    toolpathBuilding = toolpath?.updateView(camera, renderer.domElement.height, inspectPrint) ?? false
+    toolpathBuilding = toolpath?.updateView() ?? false
     overheadFade.render(renderer, scene, camera)
     frameMeter.drawn(performance.now())
     updateThermalOverlays(now)
@@ -1084,9 +1084,9 @@ watch([printProgram, isLiveJob], loadPrintProgram)
 watch(printSample, syncPrintSample)
 
 function syncCameraClipping() {
-  const closeup = viewMode.value === 'PRINT' || viewMode.value === 'TOOLHEAD'
-  // Retain overview depth precision while allowing close inspection in every view.
-  const near = isCad.value && !closeup ? Math.max(1, Math.min(25, controls.getDistance() / 20)) : 1
+  // Keep depth precision for thin print surfaces; lower the near plane only
+  // when the camera actually approaches the target, regardless of preset.
+  const near = isCad.value ? Math.max(1, Math.min(25, controls.getDistance() / 20)) : 1
   if (camera.near === near) return
   camera.near = near
   camera.updateProjectionMatrix()

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
 import { parseGcode, samplePlayback } from '../src/lib/gcodePlayback.js'
-import { cadPrintPose, cadPrintProgramError, createPlateFrame, createPrintToolpath } from '../src/lib/twinToolpath.js'
+import { cadPrintPose, cadPrintProgramError, createPlateFrame, createPrintToolpath, createPrintSurface } from '../src/lib/twinToolpath.js'
 
 function near(a, b) {
   assert.ok(a.distanceTo(b) < 0.00001, `${a.toArray()} != ${b.toArray()}`)
@@ -100,91 +100,83 @@ test('coordinates stay on the moving CAD bed and meet the selected nozzle in wor
   }
 })
 
-test('large prints retain shaded volume across zoom thresholds, progress updates, and backward seeks', () => {
+test('large prints keep only the current layer exact while gray history stays coarse at every zoom', () => {
   const moves = Array.from({ length: 32770 }, (_, i) => ({
-    start: { x: i % 20, y: 12, z: 0.2 }, end: { x: i % 20 + 1, y: 12, z: 0.2 },
+    start: { x: i % 20, y: 12, z: (Math.floor(i / 8192) + 1) * 0.2 },
+    end: { x: i % 20 + 1, y: 12, z: (Math.floor(i / 8192) + 1) * 0.2 },
     extruding: true, tool: i % 2, feature: i % 2 ? 'infill' : 'wall', layer: Math.floor(i / 8192), height: 0.2, width: 0.4,
   }))
   const path = createPrintToolpath({ moves })
   const camera = new THREE.PerspectiveCamera(38, 1, 1, 5000)
   const tip = path.group.getObjectByName('Active extrusion')
-  let detail, surfaces
-  const count = () => [...detail, ...surfaces].reduce((total, mesh) => total + (mesh.visible ? mesh.count : 0), 0)
-  const setDistance = (distance, inspectPrint = false, heightPx = 600) => {
+  const count = () => path.group.children.filter(mesh => mesh.visible && mesh !== tip)
+    .reduce((total, mesh) => total + (mesh.userData.visibleSourceSegments ?? mesh.count), 0)
+  const setDistance = distance => {
     camera.position.set(10, 0.1, -12 + distance)
     camera.lookAt(10, 0.1, -12)
     camera.updateMatrixWorld()
-    while (path.updateView(camera, heightPx, inspectPrint)) {}
+    while (path.updateView()) {}
   }
 
   path.reveal({ moveIndex: 17000, progress: 0.5 })
   setDistance(2000)
-  detail = path.group.children.filter(mesh => mesh.isInstancedMesh && mesh !== tip &&
-    mesh.name !== 'Distant extrusion surfaces')
-  surfaces = path.group.children.filter(mesh => mesh.name === 'Distant extrusion surfaces')
-  // The current chunk is prepared first; inspect chunks in deposited order.
-  detail.sort((a, b) => a.id - b.id)
-  detail.push(detail.shift())
+  const red = path.group.getObjectByName('Current print layer')
+  const surfaces = path.group.children.filter(mesh => mesh.name === 'Gray print history')
   assert.equal(count(), 17000)
   const shadedVolume = () => {
     const visible = path.group.children.filter(mesh => mesh.visible)
-    assert.ok(visible.every(mesh => mesh.isInstancedMesh && mesh.material.isMeshStandardMaterial &&
+    assert.ok(visible.every(mesh => mesh.isMesh && mesh.material.isMeshLambertMaterial &&
       mesh.material.depthTest && mesh.geometry.getAttribute('normal')),
     'every deposited chunk retains lit, depth-tested 3D surfaces rather than unlit centerlines')
   }
   shadedVolume()
-  assert.ok(surfaces.every(mesh => mesh.visible) && detail.every(mesh => !mesh.visible))
-  for (const mesh of detail) {
-    const surface = surfaces.find(surface => surface.instanceMatrix === mesh.instanceMatrix)
-    assert.ok(surface, 'distant detail shares the existing transform buffer')
-    assert.equal(surface.instanceColor, mesh.instanceColor, 'both detail levels share layer colors')
-    assert.ok(surface.geometry.index.count < mesh.geometry.index.count,
-      'distant shaded surfaces cost fewer triangles than full boxes')
-  }
+  assert.equal(surfaces.filter(mesh => mesh.visible).length, 1)
+  assert.ok(surfaces.every(mesh => !mesh.isInstancedMesh),
+    'planar gray history allocates no exact instance matrices')
+  assert.equal(red.count, 616)
+  assert.equal(red.instanceMatrix.count, 8192, 'only one current layer has exact segment buffers')
+  assert.ok(surfaces.every(mesh => mesh.geometry.index.count <=
+    mesh.userData.sourceSegments * 36), 'separate toolpaths cost no more triangles than full boxes')
   assert.ok(tip.visible)
-  const tipColor = new THREE.Color(), completedColor = new THREE.Color()
-  tip.getColorAt(0, tipColor)
-  detail[4].getColorAt(17000 % 4096, completedColor)
-  assert.ok(tipColor.equals(completedColor), 'active tip matches the rest of the current layer')
-  assert.equal(tipColor.getHexString(), 'c5292d')
-  const colorAt = (mesh, index = 0) => {
-    const color = new THREE.Color()
-    mesh.getColorAt(index, color)
-    return color.getHexString()
-  }
-  assert.equal(colorAt(detail[0]), '7c8288', 'earlier layers stay gray at a distance')
-  assert.equal(colorAt(detail[4]), 'c5292d')
-  assert.ok(detail[0].boundingSphere.containsPoint(new THREE.Vector3(20.2, 0.1, -12)))
+  assert.equal(tip.material.color.getHexString(), 'c5292d')
+  assert.equal(red.material.color.getHexString(), 'c5292d')
+  assert.equal(surfaces[0].material.color.getHexString(), '7c8288')
+  const matrix = new THREE.Matrix4()
+  red.getMatrixAt(0, matrix)
+  near(new THREE.Vector3(0, -0.5, 0).applyMatrix4(matrix), new THREE.Vector3(4, 0.5, -12))
+  near(new THREE.Vector3(0, 0.5, 0).applyMatrix4(matrix), new THREE.Vector3(5, 0.5, -12))
 
   const version = tip.instanceMatrix.version
-  const colorVersion = detail[0].instanceColor.version
+  const redVersion = red.instanceMatrix.version
   path.reveal({ moveIndex: 17000, progress: 0.5 })
   assert.equal(tip.instanceMatrix.version, version)
   path.reveal({ moveIndex: 17000, progress: 0.6 })
   shadedVolume()
   assert.equal(count(), 17000)
   assert.ok(tip.visible)
-  assert.equal(detail[0].instanceColor.version, colorVersion, 'moving within a layer does not recolor the print')
-  setDistance(1000, true, 1200)
+  assert.equal(red.instanceMatrix.version, redVersion, 'moving within a layer does not rebuild red geometry')
+  setDistance(1000)
   shadedVolume()
-  setDistance(1000, true, 900)
+  setDistance(450)
   shadedVolume()
-  setDistance(450, true, 1200)
-  shadedVolume()
-  setDistance(5000, true, 900)
+  setDistance(5000)
   shadedVolume()
   assert.equal(count(), 17000)
   setDistance(60)
   assert.equal(count(), 17000)
   shadedVolume()
-  assert.ok(detail.every(mesh => mesh.visible) && surfaces.every(mesh => !mesh.visible))
+  assert.ok(surfaces.every(mesh => mesh.visible), 'zooming close never restores detailed gray beads')
+  assert.equal(path.group.getObjectByName('Current print layer'), red,
+    'zooming far never substitutes simplified geometry for the red layer')
 
   path.reveal({ moveIndex: 4096, progress: 0 })
   setDistance(2000)
   assert.equal(count(), 4096)
-  assert.equal(colorAt(detail[0]), 'c5292d', 'rewinding highlights the earlier layer without flattening it')
-  assert.equal(colorAt(detail[4]), '7c8288', 'the formerly current layer is no longer red')
-  assert.ok(surfaces.filter(mesh => mesh.visible).length === 1 && detail.every(mesh => !mesh.visible))
+  const rewoundRed = path.group.getObjectByName('Current print layer')
+  assert.notEqual(rewoundRed, red, 'rewinding reconstructs the earlier current layer exactly')
+  assert.equal(red.parent, null, 'the previous detailed layer is removed')
+  assert.equal(rewoundRed.count, 4096)
+  assert.ok(surfaces.every(mesh => !mesh.visible), 'rewinding to the first layer hides all future gray material')
   assert.ok(!tip.visible)
   path.reveal({ moveIndex: 0, progress: 0.25 })
   assert.equal(count(), 0)
@@ -192,50 +184,121 @@ test('large prints retain shaded volume across zoom thresholds, progress updates
   path.dispose()
 })
 
-test('large-print chunks are built on demand across frames, preserving layer colors and rewind geometry', t => {
+test('large-print gray history builds incrementally and truncates mixed-layer batches on rewind', t => {
   t.mock.method(performance, 'now', (() => {
     let timestamp = 0
-    return () => timestamp++
+    return () => timestamp += 2
   })())
   const moves = Array.from({ length: 80000 }, (_, i) => ({
-    start: { x: i % 20, y: 12, z: 0.2 }, end: { x: i % 20 + 1, y: 12, z: 0.2 },
+    start: { x: i % 20, y: 12, z: (Math.floor(i / 5000) + 1) * 0.2 },
+    end: { x: i % 20 + 1, y: 12, z: (Math.floor(i / 5000) + 1) * 0.2 },
     extruding: true, layer: Math.floor(i / 5000), height: 0.2, width: 0.4,
   }))
   const path = createPrintToolpath({ moves })
   assert.equal(path.group.children.length, 1, 'no future chunks are allocated when the program is loaded')
-  path.reveal({ moveIndex: 19001, progress: 0.5 })
-  assert.equal(path.group.children.length, 1, 'joining mid-print queues work rather than blocking in reveal')
+  path.reveal({ moveIndex: 69001, progress: 0.5 })
+  assert.equal(path.group.children.filter(mesh => mesh.name === 'Gray print history').length, 0,
+    'joining mid-print prepares the red layer immediately but queues gray history')
   assert.equal(path.updateView(), true, 'large joins need multiple bounded build steps')
-  const allocated = () => path.group.children.filter(mesh => mesh.isInstancedMesh &&
-    mesh.name !== 'Active extrusion' && mesh.name !== 'Distant extrusion surfaces')
-    .reduce((sum, mesh) => sum + mesh.instanceMatrix.count, 0)
+  const allocated = () => path.group.children.filter(mesh => mesh.name === 'Gray print history')
+    .reduce((sum, mesh) => sum + mesh.userData.sourceSegments, 0)
   const firstAllocation = allocated()
-  assert.ok(firstAllocation <= 4 * 4096)
+  assert.ok(firstAllocation <= 3 * 16384)
   let frames = 1
   while (path.updateView()) assert.ok(++frames < 100)
   const preparedAllocation = allocated()
-  assert.ok(allocated() <= 20000, 'future layers have no bead buffers')
-  const completed = path.group.children.filter(mesh => mesh.isInstancedMesh &&
-    mesh.name !== 'Active extrusion' && mesh.name !== 'Distant extrusion surfaces')
-  assert.equal(completed.reduce((sum, mesh) => sum + mesh.count, 0), 19001)
-  const color = new THREE.Color()
-  const colors = completed.flatMap(mesh => Array.from({ length: mesh.count }, (_, i) => {
-    mesh.getColorAt(i, color)
-    return color.getHexString()
-  }))
-  assert.equal(colors.filter(hex => hex === 'c5292d').length, 4001, 'only the current deposited layer is red')
-  assert.equal(colors.filter(hex => hex === '7c8288').length, 15000)
+  assert.ok(allocated() <= 69001 + 16384, 'only the current batch can allocate ahead of progress')
+  const completed = path.group.children.filter(mesh => mesh.name === 'Gray print history')
+  const countGray = () => completed.filter(mesh => mesh.visible)
+    .reduce((sum, mesh) => sum + mesh.userData.visibleSourceSegments, 0)
+  assert.equal(countGray(), 65000)
+  assert.equal(path.group.getObjectByName('Current print layer').count, 4001)
+  const before = completed[0].geometry.drawRange.count
   path.reveal({ moveIndex: 5001, progress: 0.5 })
   assert.equal(path.updateView(), false)
-  assert.equal(completed.reduce((sum, mesh) => sum + mesh.count, 0), 5001)
-  assert.ok(completed.filter(mesh => mesh.count > 0).every(mesh => {
-    mesh.getColorAt(mesh.count - 1, color)
-    return color.getHexString() === (mesh.count === 1 ? 'c5292d' : '7c8288')
-  }))
-  path.reveal({ moveIndex: 19001, progress: 0.5 })
+  assert.equal(countGray(), 5000)
+  assert.equal(path.group.getObjectByName('Current print layer').count, 1)
+  assert.ok(completed[0].geometry.drawRange.count > 0 && completed[0].geometry.drawRange.count < before,
+    'only geometry before the current layer is visible within a mixed batch')
+  const { geometry } = completed[0]
+  assert.ok(Array.from(geometry.index.array.subarray(0, geometry.drawRange.count))
+    .every(i => geometry.attributes.position.getY(i) <= 0.20001),
+  'the visible gray triangles contain no vertices from future layers')
+  assert.ok(completed.slice(1).every(mesh => !mesh.visible))
+  path.reveal({ moveIndex: 69001, progress: 0.5 })
   assert.equal(path.updateView(), false, 'already prepared chunks are reused after rewinding')
   assert.equal(allocated(), preparedAllocation)
+  assert.equal(countGray(), 65000)
   path.dispose()
+})
+
+test('joined distant surfaces reduce curved paths without filling holes, flattening walls, or opening seams', () => {
+  const moves = Array.from({ length: 2048 }, (_, i) => {
+    const point = step => ({
+      x: 10 * Math.cos(step * Math.PI * 2 / 2048),
+      y: 10 * Math.sin(step * Math.PI * 2 / 2048), z: 0.4,
+    })
+    return { start: point(i), end: point(i + 1), width: 0.8, height: 0.4, layer: 0, tool: 0 }
+  })
+  moves.at(-1).end = moves[0].start
+  const surface = createPrintSurface(moves, moves.map((_, i) => i))
+  assert.ok(surface.surfaceSegments < moves.length / 8, 'subpixel curves are simplified substantially')
+  const mesh = new THREE.Mesh(surface.geometry, new THREE.MeshLambertMaterial())
+  mesh.updateMatrixWorld()
+  const ray = new THREE.Raycaster()
+  for (let i = 0; i < 72; i++) {
+    const angle = i * Math.PI * 2 / 72
+    const outward = new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle))
+    ray.set(outward.clone().multiplyScalar(15).setY(0.2), outward.clone().negate())
+    const hit = ray.intersectObject(mesh)[0]
+    assert.ok(hit, 'the joined side has no gaps')
+    assert.ok(Math.abs(Math.hypot(hit.point.x, hit.point.z) - 10.4) <= 0.1,
+      'the distant surface stays within 0.1 mm of the curved outer wall')
+    ray.set(new THREE.Vector3(0, 0.2, 0), outward)
+    const inner = ray.intersectObject(mesh)[0]
+    assert.ok(inner && Math.abs(Math.hypot(inner.point.x, inner.point.z) - 9.6) <= 0.1,
+      'the inner wall remains visible from the hollow center')
+  }
+  ray.set(new THREE.Vector3(0, 10, 0), new THREE.Vector3(0, -1, 0))
+  assert.equal(ray.intersectObject(mesh).length, 0, 'a closed toolpath must not cap its hollow interior')
+  const coarse = createPrintSurface(moves, moves.map((_, i) => i), true)
+  assert.ok(coarse.surfaceSegments <= surface.surfaceSegments / 2,
+    'gray history uses at least twice as few segments as the former distant detail')
+  const coarseMesh = new THREE.Mesh(coarse.geometry, mesh.material)
+  coarseMesh.updateMatrixWorld()
+  assert.equal(ray.intersectObject(coarseMesh).length, 0, 'coarser gray history also keeps the interior hollow')
+  for (let i = 0; i < 72; i++) {
+    const angle = i * Math.PI * 2 / 72
+    const outward = new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle))
+    ray.set(outward.clone().multiplyScalar(15).setY(0.2), outward.clone().negate())
+    const hit = ray.intersectObject(coarseMesh)[0]
+    assert.ok(hit && Math.abs(Math.hypot(hit.point.x, hit.point.z) - 10.4) <= 1,
+      'the coarse gray silhouette remains within 1 mm of the curved outer wall')
+  }
+  const { position, normal } = surface.geometry.attributes
+  for (let i = 0; i < position.count; i++) {
+    assert.ok([position.getX(i), position.getY(i), position.getZ(i)].every(Number.isFinite))
+    assert.ok(Math.abs(Math.hypot(normal.getX(i), normal.getY(i), normal.getZ(i)) - 1) < 1e-6)
+  }
+  surface.geometry.dispose()
+  coarse.geometry.dispose()
+  mesh.material.dispose()
+})
+
+test('distant surfaces preserve travel gaps and fall back to exact beads for non-planar deposition', () => {
+  const moves = [0, 20].map(x => ({
+    start: { x, y: 0, z: 0.4 }, end: { x: x + 5, y: 0, z: 0.4 },
+    width: 0.8, height: 0.4, layer: 0, tool: 0,
+  }))
+  const result = createPrintSurface(moves, [0, 2])
+  const mesh = new THREE.Mesh(result.geometry, new THREE.MeshLambertMaterial())
+  mesh.updateMatrixWorld()
+  const ray = new THREE.Raycaster(new THREE.Vector3(10, 5, 0), new THREE.Vector3(0, -1, 0))
+  assert.equal(ray.intersectObject(mesh).length, 0)
+  moves[1].end.z = 0.8
+  assert.equal(createPrintSurface(moves, [0, 2]), null)
+  result.geometry.dispose()
+  mesh.material.dispose()
 })
 
 test('current-layer highlighting follows deposition, travel, layer boundaries, and backward seeks', () => {

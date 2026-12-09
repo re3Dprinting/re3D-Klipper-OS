@@ -44,92 +44,83 @@ export function createPrintToolpath(program) {
   const { moves } = program
   const index = program.toolpathIndex ?? indexPrintMoves(moves)
   const { deposited, moveIndices } = index
-
+  if (deposited[moves.length] > 32768) return createLargePrintToolpath(program, index)
   const group = new THREE.Group()
   const geometry = new THREE.BoxGeometry(1, 1, 1)
   const tipGeometry = new THREE.CylinderGeometry(0.5, 0.5, 1, 6)
-  const material = new THREE.MeshStandardMaterial({ roughness: 0.75 })
+  const material = new THREE.MeshLambertMaterial()
   const total = deposited[moves.length]
-  const useChunkedBuild = total > 32768
-  const surfaceGeometry = useChunkedBuild ? geometry.clone() : null
-  const surfaceMaterial = useChunkedBuild ? material.clone() : null
-  if (surfaceGeometry) {
-    const { normal } = geometry.attributes
-    surfaceGeometry.clearGroups()
-    surfaceGeometry.setIndex(Array.from(geometry.index.array).filter(vertex =>
-      normal.getX(vertex) > 0 || normal.getZ(vertex) > 0))
-    surfaceMaterial.side = THREE.DoubleSide
-    surfaceMaterial.onBeforeCompile = shader => {
-      shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `
-        #include <begin_vertex>
-        vec3 surfaceToCamera = isOrthographic ? vec3(0.0, 0.0, 1.0)
-          : -(modelViewMatrix * instanceMatrix[3]).xyz;
-        vec3 surfaceNormal = mat3(modelViewMatrix) * mat3(instanceMatrix) * objectNormal;
-        if (dot(surfaceToCamera, surfaceNormal) < 0.0) transformed -= objectNormal;
-      `)
-    }
-  }
-  // Subpixel end caps can be omitted, but retain the camera-facing top and
-  // side of each bead: unlit centerlines erase hollow interiors and depth.
-  const chunks = index.chunks.map(chunk => ({ ...chunk, beads: null, surface: null,
-    bounds: new THREE.Box3(), maxWidth: 0, distant: false }))
-  const layers = index.layers
-  const bounds = new THREE.Box3(new THREE.Vector3(...index.min), new THREE.Vector3(...index.max))
-
-  function chunkIndex(index) {
-    let low = 0, high = chunks.length - 1
-    while (low < high) {
-      const mid = Math.ceil((low + high) / 2)
-      if (chunks[mid].offset <= index) low = mid
-      else high = mid - 1
-    }
-    return low
-  }
-
-  function buildChunk(chunk) {
-    const { capacity } = chunk
-    const beads = new THREE.InstancedMesh(geometry, material, capacity)
-    beads.count = 0
-    beads.visible = false
-    beads.raycast = () => {}
-    group.add(beads)
-    chunk.beads = beads
-    if (surfaceGeometry) {
-      const surface = new THREE.InstancedMesh(surfaceGeometry, surfaceMaterial, 0)
-      surface.name = 'Distant extrusion surfaces'
-      surface.instanceMatrix = beads.instanceMatrix
-      surface.visible = false
-      surface.raycast = () => {}
-      group.add(surface)
-      chunk.surface = surface
-    }
-    for (let local = 0; local < capacity; local++) {
-      const move = readPrintMove(moves, moveIndices[chunk.offset + local])
-      place(beads, local, move, 1)
-      const tint = chunk.layer === highlightedLayer ? currentColor : earlierColor
-      beads.setColorAt(local, tint)
-      chunk.bounds.expandByPoint(start).expandByPoint(end)
-      chunk.maxWidth = Math.max(chunk.maxWidth, move.width || 0.8, move.height || 0.3)
-    }
-    beads.instanceColor?.setUsage(THREE.DynamicDrawUsage)
-    beads.boundingSphere = chunk.bounds.expandByScalar(chunk.maxWidth / 2).getBoundingSphere(new THREE.Sphere())
-    if (chunk.surface) {
-      chunk.surface.instanceColor = beads.instanceColor
-      chunk.surface.boundingSphere = beads.boundingSphere
-    }
-    setChunkCount(chunk)
-  }
+  const beads = new THREE.InstancedMesh(geometry, material, total)
   const tip = new THREE.InstancedMesh(tipGeometry, material, 1)
+  const place = createBeadPlacer()
+  for (let i = 0; i < total; i++) {
+    place(beads, i, readPrintMove(moves, moveIndices[i]), 1)
+    beads.setColorAt(i, earlierColor)
+  }
+  beads.instanceColor?.setUsage(THREE.DynamicDrawUsage)
+  beads.computeBoundingSphere()
+  beads.count = 0
   tip.name = 'Active extrusion'
-  tip.frustumCulled = false
+  tip.count = 0
   tip.visible = false
+  tip.frustumCulled = false
   tip.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
-  group.add(tip)
+  group.add(beads, tip)
+  const bounds = new THREE.Box3(new THREE.Vector3(...index.min), new THREE.Vector3(...index.max))
+  let highlightedLayer = -1, previousMove = -1, previousProgress = -1
+
+  function colorLayer(layer, color) {
+    const range = index.layers.get(layer)
+    if (!range) return
+    for (let i = range.start; i < range.end; i++) beads.setColorAt(i, color)
+    beads.instanceColor.addUpdateRange(range.start * 3, (range.end - range.start) * 3)
+    beads.instanceColor.needsUpdate = true
+  }
+
+  function reveal(sample) {
+    const { moveIndex, progress } = sample
+    if (previousMove === moveIndex && previousProgress === progress) return
+    previousMove = moveIndex
+    previousProgress = progress
+    const move = readPrintMove(moves, moveIndex)
+    const layer = highlightedPrintLayer(moves, move, moveIndex, progress)
+    if (layer !== highlightedLayer) {
+      colorLayer(highlightedLayer, earlierColor)
+      colorLayer(layer, currentColor)
+      highlightedLayer = layer
+    }
+    beads.count = progress >= 1 ? deposited[moveIndex + 1] : deposited[moveIndex]
+    tip.count = move.extruding && progress > 0 && progress < 1 ? 1 : 0
+    tip.visible = tip.count > 0
+    if (tip.count) {
+      place(tip, 0, move, progress)
+      tip.setColorAt(0, currentColor)
+      tip.instanceMatrix.needsUpdate = true
+      tip.instanceColor.needsUpdate = true
+    }
+  }
+
+  function dispose() {
+    group.removeFromParent()
+    beads.dispose()
+    tip.dispose()
+    geometry.dispose()
+    tipGeometry.dispose()
+    material.dispose()
+  }
+  return { group, bounds, reveal, updateView: () => false, dispose }
+}
+
+function highlightedPrintLayer(moves, move, moveIndex, progress) {
+  return move.extruding && progress === 0
+    ? (readPrintMove(moves, moveIndex - 1)?.layer ?? -1) : (move.layer ?? 0)
+}
+
+function createBeadPlacer() {
   const direction = new THREE.Vector3(), across = new THREE.Vector3(), up = new THREE.Vector3()
   const start = new THREE.Vector3(), end = new THREE.Vector3(), scale = new THREE.Vector3()
   const matrix = new THREE.Matrix4()
-
-  function place(mesh, index, move, fraction) {
+  return (mesh, index, move, fraction) => {
     const height = move.height || 0.3
     start.set(move.start.x, move.start.z - height / 2, -move.start.y)
     end.set(move.end.x, move.end.z - height / 2, -move.end.y)
@@ -145,128 +136,261 @@ export function createPrintToolpath(program) {
       start.y + (end.y - start.y) * fraction / 2, start.z + (end.z - start.z) * fraction / 2)
     mesh.setMatrixAt(index, matrix)
   }
+}
 
+function createLargePrintToolpath(program, index) {
+  const { moves } = program
+  const { deposited, moveIndices, layers } = index
+  const total = deposited[moves.length], chunkSize = 16384
+  const group = new THREE.Group()
+  const bounds = new THREE.Box3(new THREE.Vector3(...index.min), new THREE.Vector3(...index.max))
+  const geometry = new THREE.BoxGeometry(1, 1, 1)
+  const tipGeometry = new THREE.CylinderGeometry(0.5, 0.5, 1, 6)
+  const redMaterial = new THREE.MeshLambertMaterial({ color: currentColor })
+  const grayMaterial = new THREE.MeshLambertMaterial({ color: earlierColor })
+  const tip = new THREE.InstancedMesh(tipGeometry, redMaterial, 1)
+  tip.name = 'Active extrusion'
   tip.count = 0
-  let lastVisible = -1, previousMove = -1, previousProgress = -1, highlightedLayer = -1
-  let visibleCount = 0, nextToBuild = 0
-  if (!useChunkedBuild) {
-    buildChunk(chunks[0])
-    // Keep the existing small-job ordering: finished beads followed by tip.
-    group.remove(tip)
-    group.add(tip)
-  }
-  function setChunkCount(chunk) {
-    if (!chunk.beads) return
-    chunk.beads.count = Math.max(0, Math.min(visibleCount - chunk.offset, chunk.capacity))
-    if (chunk.surface) chunk.surface.count = chunk.beads.count
-    showChunk(chunk)
-  }
+  tip.visible = false
+  tip.frustumCulled = false
+  tip.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
+  group.add(tip)
+  const place = createBeadPlacer()
+  const chunks = Array.from({ length: Math.ceil(total / chunkSize) }, (_, i) => ({
+    offset: i * chunkSize, capacity: Math.min(chunkSize, total - i * chunkSize),
+    mesh: null, ranges: null,
+  }))
+  let red = null, highlightedLayer = -1, grayEnd = 0, visibleCount = 0
+  let previousMove = -1, previousProgress = -1, nextToBuild = 0
 
   function showChunk(chunk) {
-    chunk.beads.visible = chunk.beads.count > 0 && !chunk.distant
-    if (chunk.surface) chunk.surface.visible = chunk.beads.count > 0 && chunk.distant
+    if (!chunk.mesh) return
+    const count = Math.max(0, Math.min(chunk.capacity, grayEnd - chunk.offset))
+    chunk.mesh.visible = count > 0
+    chunk.mesh.userData.visibleSourceSegments = count
+    if (chunk.mesh.isInstancedMesh) chunk.mesh.count = count
+    else {
+      const end = count === chunk.capacity ? chunk.mesh.geometry.index.count
+        : (chunk.ranges.get(highlightedLayer)?.indexStart ?? 0)
+      chunk.mesh.geometry.setDrawRange(0, end)
+    }
   }
 
-  function colorLayer(layer, color) {
-    const range = layers.get(layer)
-    if (!range) return
-    for (let index = range.start; index < range.end;) {
-      const chunk = chunks[chunkIndex(index)]
-      const local = index - chunk.offset
-      const count = Math.min(range.end - index, chunk.capacity - local)
-      if (!chunk.beads) {
-        index += count
-        continue
-      }
-      for (let i = local; i < local + count; i++) {
-        chunk.beads.setColorAt(i, color)
-      }
-      chunk.beads.instanceColor.addUpdateRange(local * 3, count * 3)
-      chunk.beads.instanceColor.needsUpdate = true
-      index += count
+  function buildChunk(chunk) {
+    const source = Array.from({ length: chunk.capacity }, (_, i) =>
+      readPrintMove(moves, moveIndices[chunk.offset + i]))
+    const result = createPrintSurface(source,
+      moveIndices.subarray(chunk.offset, chunk.offset + chunk.capacity), true)
+    if (result) {
+      chunk.mesh = new THREE.Mesh(result.geometry, grayMaterial)
+      chunk.ranges = result.layerRanges
+      chunk.mesh.userData.surfaceSegments = result.surfaceSegments
+    } else {
+      chunk.mesh = new THREE.InstancedMesh(geometry, grayMaterial, chunk.capacity)
+      for (let i = 0; i < source.length; i++) place(chunk.mesh, i, source[i], 1)
+      chunk.mesh.computeBoundingSphere()
     }
+    chunk.mesh.name = 'Gray print history'
+    chunk.mesh.userData.sourceSegments = chunk.capacity
+    chunk.mesh.raycast = () => {}
+    group.add(chunk.mesh)
+    showChunk(chunk)
   }
 
   function reveal(sample) {
     const { moveIndex, progress } = sample
-    if (previousMove === moveIndex && progress === previousProgress) return
+    if (previousMove === moveIndex && previousProgress === progress) return
     previousMove = moveIndex
     previousProgress = progress
     const move = readPrintMove(moves, moveIndex)
-    const layer = move.extruding && progress === 0
-      ? (readPrintMove(moves, moveIndex - 1)?.layer ?? -1) : (move.layer ?? 0)
+    const layer = highlightedPrintLayer(moves, move, moveIndex, progress)
     if (layer !== highlightedLayer) {
-      colorLayer(highlightedLayer, earlierColor)
-      colorLayer(layer, currentColor)
+      if (red) { group.remove(red); red.dispose(); red = null }
       highlightedLayer = layer
+      const range = layers.get(layer)
+      grayEnd = range?.start ?? 0
+      if (range) {
+        red = new THREE.InstancedMesh(geometry, redMaterial, range.end - range.start)
+        red.name = 'Current print layer'
+        red.raycast = () => {}
+        for (let i = range.start; i < range.end; i++) {
+          place(red, i - range.start, readPrintMove(moves, moveIndices[i]), 1)
+        }
+        red.computeBoundingSphere()
+        group.add(red)
+      }
+      for (const chunk of chunks) showChunk(chunk)
     }
-    const count = progress >= 1 ? deposited[moveIndex + 1] : deposited[moveIndex]
-    visibleCount = count
-    const last = count ? chunkIndex(count - 1) : -1
-    const lower = Math.max(0, Math.min(last, lastVisible))
-    for (let i = lower; i <= Math.max(last, lastVisible); i++) {
-      const chunk = chunks[i]
-      setChunkCount(chunk)
+    visibleCount = progress >= 1 ? deposited[moveIndex + 1] : deposited[moveIndex]
+    if (red) {
+      const range = layers.get(layer)
+      red.count = Math.max(0, Math.min(visibleCount - range.start, range.end - range.start))
+      red.visible = red.count > 0
     }
-    lastVisible = last
     tip.count = move.extruding && progress > 0 && progress < 1 ? 1 : 0
     tip.visible = tip.count > 0
     if (tip.count) {
       place(tip, 0, move, progress)
-      tip.setColorAt(0, currentColor)
       tip.instanceMatrix.needsUpdate = true
-      tip.instanceColor.needsUpdate = true
     }
   }
 
-  const modelView = new THREE.Matrix4()
-  function updateView(camera, heightPx, inspectPrint = false) {
-    if (!useChunkedBuild || lastVisible < 0) return false
-    // Joining mid-print or seeking builds history across frames instead of
-    // allocating millions of future beads in one main-thread task.
+  function updateView() {
     const deadline = performance.now() + 4
-    if (!chunks[lastVisible].beads) buildChunk(chunks[lastVisible])
-    while (nextToBuild <= lastVisible && performance.now() < deadline) {
-      if (!chunks[nextToBuild].beads) buildChunk(chunks[nextToBuild])
+    const last = Math.ceil(grayEnd / chunkSize) - 1
+    while (nextToBuild <= last && performance.now() < deadline) {
+      if (!chunks[nextToBuild].mesh) buildChunk(chunks[nextToBuild])
       nextToBuild++
     }
-    const building = nextToBuild <= lastVisible
-    if (!camera || !(heightPx > 0)) return building
-    group.updateWorldMatrix(true, false)
-    modelView.multiplyMatrices(camera.matrixWorldInverse, group.matrixWorld)
-    const scale = group.matrixWorld.getMaxScaleOnAxis()
-    const projection = camera.projectionMatrix.elements[5] * heightPx * scale / 2
-    const m = modelView.elements
-    for (let i = 0; i <= lastVisible; i++) {
-      const chunk = chunks[i]
-      if (!chunk.beads) continue
-      const { center, radius } = chunk.beads.boundingSphere
-      const depth = -(m[2] * center.x + m[6] * center.y + m[10] * center.z + m[14])
-      const nearest = camera.isPerspectiveCamera ? Math.max(camera.near, depth - radius * scale) : 1
-      const detailedLayer = inspectPrint && chunk.layer === highlightedLayer
-      const threshold = detailedLayer ? (chunk.distant ? 0.45 : 0.35)
-        : (chunk.distant ? 1.25 : 1)
-      const distant = chunk.maxWidth * projection / nearest < threshold
-      if (distant !== chunk.distant) {
-        chunk.distant = distant
-        showChunk(chunk)
-      }
-    }
-    return building
+    return nextToBuild <= last
   }
 
   function dispose() {
     group.removeFromParent()
+    red?.dispose()
     for (const chunk of chunks) {
-      chunk.beads?.dispose()
-      chunk.surface?.dispose()
+      if (chunk.mesh?.isInstancedMesh) chunk.mesh.dispose()
+      else chunk.mesh?.geometry.dispose()
     }
     tip.dispose()
     geometry.dispose()
     tipGeometry.dispose()
-    surfaceGeometry?.dispose()
-    surfaceMaterial?.dispose()
-    material.dispose()
+    grayMaterial.dispose()
+    redMaterial.dispose()
   }
   return { group, bounds, reveal, updateView, dispose }
+}
+
+function simplifySurface(points, tolerance) {
+  const keep = new Uint8Array(points.length)
+  keep[0] = keep[points.length - 1] = 1
+  const pending = [[0, points.length - 1]]
+  while (pending.length) {
+    const [first, last] = pending.pop()
+    const a = points[first], b = points[last]
+    const dx = b.x - a.x, dy = b.y - a.y
+    const lengthSq = dx * dx + dy * dy
+    let furthest = -1, distanceSq = tolerance * tolerance
+    for (let i = first + 1; i < last; i++) {
+      const point = points[i]
+      const t = lengthSq ? Math.max(0, Math.min(1,
+        ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSq)) : 0
+      const error = (point.x - a.x - t * dx) ** 2 + (point.y - a.y - t * dy) ** 2
+      if (error > distanceSq) { furthest = i; distanceSq = error }
+    }
+    if (furthest >= 0) {
+      keep[furthest] = 1
+      pending.push([first, furthest], [furthest, last])
+    }
+  }
+  return points.filter((_, i) => keep[i])
+}
+
+export function createPrintSurface(moves, moveIndices, coarse = false) {
+  const positions = [], normals = [], indices = []
+  const layerRanges = new Map()
+  let run = [], previous = null, previousIndex = -2
+  let width, height, layer, surfaceSegments = 0
+
+  function vertex(x, y, z, nx, ny, nz) {
+    const index = positions.length / 3
+    positions.push(x, y, z)
+    normals.push(nx, ny, nz)
+    return index
+  }
+
+  function quad(a, b, c, d) {
+    indices.push(a, b, c, a, c, d)
+  }
+
+  function flush() {
+    if (run.length < 2) return
+    const closed = run[0].x === run.at(-1).x && run[0].y === run.at(-1).y
+    const points = simplifySurface(run, coarse ? Math.min(1, width * 2) : Math.min(0.1, width / 8))
+    const count = points.length
+    surfaceSegments += count - 1
+    const start = positions.length / 3
+    const indexStart = indices.length
+    const directions = points.slice(1).map((point, i) => {
+      const dx = point.x - points[i].x, dz = points[i].y - point.y
+      const length = Math.hypot(dx, dz)
+      return { x: dx / length, z: dz / length }
+    })
+    for (let i = 0; i < count; i++) {
+      const a = directions[i - 1] ?? (closed ? directions.at(-1) : directions[0])
+      const b = directions[i] ?? (closed ? directions[0] : directions.at(-1))
+      const denominator = Math.max(0.5, 1 + a.x * b.x + a.z * b.z)
+      const mx = -(a.z + b.z) / denominator, mz = (a.x + b.x) / denominator
+      const normalLength = Math.hypot(mx, mz)
+      const nx = normalLength ? mx / normalLength : -b.z
+      const nz = normalLength ? mz / normalLength : b.x
+      const point = points[i], x = point.x, z = -point.y
+      const low = point.z - height, high = point.z
+      const ox = mx * width / 2, oz = mz * width / 2
+      vertex(x - ox, low, z - oz, -nx, 0, -nz)
+      vertex(x - ox, high, z - oz, -nx, 0, -nz)
+      vertex(x + ox, low, z + oz, nx, 0, nz)
+      vertex(x + ox, high, z + oz, nx, 0, nz)
+      vertex(x - ox, high, z - oz, 0, 1, 0)
+      vertex(x + ox, high, z + oz, 0, 1, 0)
+      vertex(x - ox, low, z - oz, 0, -1, 0)
+      vertex(x + ox, low, z + oz, 0, -1, 0)
+      if (i) {
+        const p = start + (i - 1) * 8, n = start + i * 8
+        quad(p, p + 1, n + 1, n)
+        quad(p + 2, n + 2, n + 3, p + 3)
+        quad(p + 4, p + 5, n + 5, n + 4)
+        quad(p + 6, n + 6, n + 7, p + 7)
+      }
+    }
+    if (!closed) {
+      for (const [i, sign, direction] of [[0, -1, directions[0]], [count - 1, 1, directions.at(-1)]]) {
+        const base = start + i * 8
+        const corners = sign < 0 ? [0, 2, 3, 1] : [0, 1, 3, 2]
+        const cap = corners.map(offset => {
+          const at = (base + offset) * 3
+          return vertex(positions[at], positions[at + 1], positions[at + 2],
+            direction.x * sign, 0, direction.z * sign)
+        })
+        quad(...cap)
+      }
+    }
+    if (!layerRanges.has(layer)) layerRanges.set(layer, { start, end: start, indexStart })
+    layerRanges.get(layer).end = positions.length / 3
+    layerRanges.get(layer).indexEnd = indices.length
+  }
+
+  for (let i = 0; i < moves.length; i++) {
+    const move = moves[i]
+    const w = move.width || 0.8, h = move.height || 0.3
+    const planar = move.start.z === move.end.z
+    if (!planar || Math.hypot(move.end.x - move.start.x, move.end.y - move.start.y) < 1e-9) {
+      return null
+    }
+    let contiguous = previous && moveIndices[i] === previousIndex + 1 &&
+      move.start.x === previous.end.x && move.start.y === previous.end.y &&
+      move.start.z === previous.end.z &&
+      Math.abs(w - width) <= (coarse ? Math.min(0.1, width / 10) : Math.min(0.001, width / 1000)) &&
+      h === height && (move.layer ?? 0) === layer && move.tool === previous.tool
+    if (contiguous) {
+      const ax = previous.end.x - previous.start.x, ay = previous.end.y - previous.start.y
+      const bx = move.end.x - move.start.x, by = move.end.y - move.start.y
+      contiguous = ax * bx + ay * by >= -0.5 * Math.hypot(ax, ay) * Math.hypot(bx, by)
+    }
+    if (!contiguous) {
+      flush()
+      run = [move.start]
+      width = w; height = h; layer = move.layer ?? 0
+    }
+    run.push(move.end)
+    previous = move
+    previousIndex = moveIndices[i]
+  }
+  flush()
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
+  geometry.setIndex(indices)
+  geometry.computeBoundingSphere()
+  return { geometry, layerRanges, sourceSegments: moves.length, surfaceSegments }
 }
