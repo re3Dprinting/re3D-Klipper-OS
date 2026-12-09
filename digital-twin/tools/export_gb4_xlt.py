@@ -30,7 +30,7 @@ GROUPS = {
 }
 BELTS = {
     "Frame": [
-        ((*X_RAIL, "[10904] Bridge Rail XLT [Assembled]"), "[10067] ", 2),
+        ((*X_RAIL, "[10904] Bridge Rail XLT [Assembled]"), cad.XLT_Y_BELT, 2),
         ((*LOWER, "GB3 XLT Left Side Frame_W Enclosure"), cad.Z_BELT, 1),
         ((*LOWER, "GB3 XLT Right Side Frame_W Enclosure"), cad.Z_BELT, 1),
     ],
@@ -117,6 +117,27 @@ def write_glb(path, document, binary):
     path.write_bytes(struct.pack("<4sII", b"glTF", 2, 28 + len(data) + len(binary))
                      + struct.pack("<I4s", len(data), b"JSON") + data
                      + struct.pack("<I4s", len(binary), b"BIN\0") + binary)
+
+
+def blacken_belts(document):
+    belts = [node for node in document["nodes"] if node.get("name") == "Black drive belts"]
+    if len(belts) != 2:
+        raise ValueError(f"Expected two XLT belt finish batches; found {len(belts)}")
+    finishes = {}
+    for node in belts:
+        for primitive in document["meshes"][node["mesh"]]["primitives"]:
+            source = primitive["material"]
+            if source not in finishes:
+                material = deepcopy(document["materials"][source])
+                material["name"] = "XLT matte black drive belts"
+                material["pbrMetallicRoughness"].update({
+                    "baseColorFactor": [0.002, 0.002, 0.002, 1],
+                    "metallicFactor": 0,
+                    "roughnessFactor": 0.95,
+                })
+                finishes[source] = len(document["materials"])
+                document["materials"].append(material)
+            primitive["material"] = finishes[source]
 
 
 def copy_subtree(target, binary, donor, donor_binary, source_index):
@@ -283,6 +304,7 @@ def export(source, output, donor_path, deflection=1.0, *, gb4_nameplate=None):
         target["nodes"][named_node(target, "Frame")].setdefault("children", []).append(front_root)
         donor, donor_binary = read_glb(donor_path)
         copy_toolhead(target, binary, donor, donor_binary, translation)
+        blacken_belts(target)
         target["scenes"][target.get("scene", 0)].setdefault("extras", {}).update({
             "model": "GB4 XLT", "toolhead": "Shared regular GB4 preview toolhead",
             "zChain": "Preview extension: 50 links, source has 34",

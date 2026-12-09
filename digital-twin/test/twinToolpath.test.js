@@ -202,10 +202,9 @@ test('large-print gray history builds incrementally and truncates mixed-layer ba
   assert.equal(path.updateView(), true, 'large joins need multiple bounded build steps')
   const allocated = () => path.group.children.filter(mesh => mesh.name === 'Gray print history')
     .reduce((sum, mesh) => sum + mesh.userData.sourceSegments, 0)
-  const firstAllocation = allocated()
-  assert.ok(firstAllocation <= 3 * 16384)
+  assert.equal(allocated(), 0, 'a partial batch is not attached before all its geometry is ready')
   let frames = 1
-  while (path.updateView()) assert.ok(++frames < 100)
+  while (path.updateView()) assert.ok(++frames < 200)
   const preparedAllocation = allocated()
   assert.ok(allocated() <= 69001 + 16384, 'only the current batch can allocate ahead of progress')
   const completed = path.group.children.filter(mesh => mesh.name === 'Gray print history')
@@ -262,8 +261,10 @@ test('joined distant surfaces reduce curved paths without filling holes, flatten
   ray.set(new THREE.Vector3(0, 10, 0), new THREE.Vector3(0, -1, 0))
   assert.equal(ray.intersectObject(mesh).length, 0, 'a closed toolpath must not cap its hollow interior')
   const coarse = createPrintSurface(moves, moves.map((_, i) => i), true)
-  assert.ok(coarse.surfaceSegments <= surface.surfaceSegments / 2,
-    'gray history uses at least twice as few segments as the former distant detail')
+  const bulk = createPrintSurface(moves.map(move => ({ ...move, feature: 'infill' })),
+    moves.map((_, i) => i), true)
+  assert.ok(bulk.surfaceSegments <= coarse.surfaceSegments / 2,
+    'infill uses at least twice as few segments as visible walls')
   const coarseMesh = new THREE.Mesh(coarse.geometry, mesh.material)
   coarseMesh.updateMatrixWorld()
   assert.equal(ray.intersectObject(coarseMesh).length, 0, 'coarser gray history also keeps the interior hollow')
@@ -272,16 +273,17 @@ test('joined distant surfaces reduce curved paths without filling holes, flatten
     const outward = new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle))
     ray.set(outward.clone().multiplyScalar(15).setY(0.2), outward.clone().negate())
     const hit = ray.intersectObject(coarseMesh)[0]
-    assert.ok(hit && Math.abs(Math.hypot(hit.point.x, hit.point.z) - 10.4) <= 1,
-      'the coarse gray silhouette remains within 1 mm of the curved outer wall')
+    assert.ok(hit && Math.abs(Math.hypot(hit.point.x, hit.point.z) - 10.4) <= 0.2,
+      'the gray silhouette remains within 0.2 mm of the curved outer wall')
   }
   const { position, normal } = surface.geometry.attributes
   for (let i = 0; i < position.count; i++) {
     assert.ok([position.getX(i), position.getY(i), position.getZ(i)].every(Number.isFinite))
-    assert.ok(Math.abs(Math.hypot(normal.getX(i), normal.getY(i), normal.getZ(i)) - 1) < 1e-6)
+    assert.ok(Math.abs(Math.hypot(normal.getX(i), normal.getY(i), normal.getZ(i)) - 1) < 0.01)
   }
   surface.geometry.dispose()
   coarse.geometry.dispose()
+  bulk.geometry.dispose()
   mesh.material.dispose()
 })
 

@@ -3,11 +3,11 @@ import { Box3, BufferAttribute, BufferGeometry, Group, Mesh, Vector3 } from 'thr
 // Complete [10708] assemblies: machined cup and ACME nut, not the leadscrew.
 // Vertex ranges remain stable when the front crossbar's indices are extracted.
 const layouts = {
-  regular: { vertices: 331468, indices: [863586, 829524], cups: [
+  regular: { meshes: [[331468, 863586], [331468, 829524]], cups: [
     { start: 224764, end: 226314, bounds: [-106.44689, -94.26907, -836.4884, -74.69689, -80.06094, -808.7262] },
     { start: 237506, end: 239056, bounds: [-106.35071, -94.26907, -22.3786, -74.60071, -80.06094, 5.3836] },
   ] },
-  xlt: { vertices: 255084, indices: [668400], cups: [
+  xlt: { meshes: [[255084, 668400], [254700, 667344]], cups: [
     { start: 212746, end: 214264, bounds: [255.81071, 377.78128, -984.37736, 287.56071, 391.98941, -956.61516] },
     { start: 19094, end: 20612, bounds: [255.90689, 377.78128, -170.26756, 287.65689, 391.98941, -142.50536] },
   ] },
@@ -20,8 +20,9 @@ export function createBedNutcups(model) {
   const source = housing?.geometry
   const layout = layouts[model?.userData.model === 'GB4 XLT' ? 'xlt' : 'regular']
   const untouched = () => ({ group: null, dispose() {} })
-  if (!bed || !housing?.material?.isMaterial || source?.attributes.position?.count !== layout.vertices ||
-      !layout.indices.includes(source.index?.count) ||
+  if (!bed || !housing?.material?.isMaterial ||
+      !layout.meshes.some(([vertices, indices]) =>
+        source?.attributes.position?.count === vertices && source.index?.count === indices) ||
       Object.values(source.attributes).some(attribute => attribute.isInterleavedBufferAttribute)) return untouched()
 
   const selected = layout.cups.map(() => [])

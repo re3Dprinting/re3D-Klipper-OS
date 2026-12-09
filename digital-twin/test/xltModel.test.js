@@ -43,6 +43,33 @@ test('XLT mechanics retain a larger build plate and the shared animated dual too
   fans.stop()
 })
 
+test('XLT frame and gantry belts use an opaque matte black finish', async () => {
+  const model = await loadModel()
+  const belts = []
+  model.traverse(node => {
+    if (node.isMesh && node.userData.name === 'Black drive belts') belts.push(node)
+  })
+  assert.equal(belts.length, 2)
+  for (const belt of belts) {
+    const { color, metalness, roughness, transparent, opacity } = belt.material
+    assert.ok(Math.max(color.r, color.g, color.b) <= 0.0021, 'belts stay black under scene lighting')
+    assert.equal(metalness, 0)
+    assert.ok(roughness >= 0.94)
+    assert.equal(transparent, false)
+    assert.equal(opacity, 1)
+  }
+  const fixed = belts.find(belt => belt.parent.name === 'Frame')
+  const yBelts = new Box3()
+  const points = fixed.geometry.attributes.position
+  for (let i = 0; i < points.count; i++) {
+    const point = new Vector3().fromBufferAttribute(points, i).applyMatrix4(fixed.matrixWorld)
+    if (point.y > 0.8) yBelts.expandByPoint(point)
+  }
+  const size = yBelts.getSize(new Vector3())
+  assert.ok(size.x > 0.93 && size.z > 0.8,
+    'both full-length upper Y belts belong to the black finish, not the aluminum batch')
+})
+
 test('XLT carries the machined Gigabot 4 plate at the original front mount', async () => {
   const model = await loadModel()
   const front = model.getObjectByName('FrontObstruction')

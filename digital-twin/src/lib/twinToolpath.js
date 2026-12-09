@@ -161,7 +161,7 @@ function createLargePrintToolpath(program, index) {
     mesh: null, ranges: null,
   }))
   let red = null, highlightedLayer = -1, grayEnd = 0, visibleCount = 0
-  let previousMove = -1, previousProgress = -1, nextToBuild = 0
+  let previousMove = -1, previousProgress = -1, nextToBuild = 0, building = null
 
   function showChunk(chunk) {
     if (!chunk.mesh) return
@@ -176,19 +176,22 @@ function createLargePrintToolpath(program, index) {
     }
   }
 
-  function buildChunk(chunk) {
-    const source = Array.from({ length: chunk.capacity }, (_, i) =>
-      readPrintMove(moves, moveIndices[chunk.offset + i]))
-    const result = createPrintSurface(source,
-      moveIndices.subarray(chunk.offset, chunk.offset + chunk.capacity), true)
+  function* buildChunk(chunk) {
+    const sourceIndices = moveIndices.subarray(chunk.offset, chunk.offset + chunk.capacity)
+    const read = i => readPrintMove(moves, sourceIndices[i])
+    const result = yield* buildPrintSurface(read, sourceIndices, true)
     if (result) {
       chunk.mesh = new THREE.Mesh(result.geometry, grayMaterial)
       chunk.ranges = result.layerRanges
       chunk.mesh.userData.surfaceSegments = result.surfaceSegments
     } else {
-      chunk.mesh = new THREE.InstancedMesh(geometry, grayMaterial, chunk.capacity)
-      for (let i = 0; i < source.length; i++) place(chunk.mesh, i, source[i], 1)
-      chunk.mesh.computeBoundingSphere()
+      const mesh = new THREE.InstancedMesh(geometry, grayMaterial, chunk.capacity)
+      for (let i = 0; i < sourceIndices.length; i++) {
+        if (i % 512 === 0) yield
+        place(mesh, i, read(i), 1)
+      }
+      mesh.computeBoundingSphere()
+      chunk.mesh = mesh
     }
     chunk.mesh.name = 'Gray print history'
     chunk.mesh.userData.sourceSegments = chunk.capacity
@@ -239,13 +242,17 @@ function createLargePrintToolpath(program, index) {
     const deadline = performance.now() + 4
     const last = Math.ceil(grayEnd / chunkSize) - 1
     while (nextToBuild <= last && performance.now() < deadline) {
-      if (!chunks[nextToBuild].mesh) buildChunk(chunks[nextToBuild])
-      nextToBuild++
+      building ??= buildChunk(chunks[nextToBuild])
+      if (building.next().done) {
+        building = null
+        nextToBuild++
+      }
     }
     return nextToBuild <= last
   }
 
   function dispose() {
+    building = null
     group.removeFromParent()
     red?.dispose()
     for (const chunk of chunks) {
@@ -287,30 +294,34 @@ function simplifySurface(points, tolerance) {
 }
 
 export function createPrintSurface(moves, moveIndices, coarse = false) {
+  const build = buildPrintSurface(i => moves[i], moveIndices, coarse)
+  let step = build.next()
+  while (!step.done) step = build.next()
+  return step.value
+}
+
+function* buildPrintSurface(read, moveIndices, coarse) {
   const positions = [], normals = [], indices = []
   const layerRanges = new Map()
   let run = [], previous = null, previousIndex = -2
-  let width, height, layer, surfaceSegments = 0
-
+  let width, height, layer, feature, surfaceSegments = 0
   function vertex(x, y, z, nx, ny, nz) {
     const index = positions.length / 3
     positions.push(x, y, z)
-    normals.push(nx, ny, nz)
+    normals.push(Math.round(nx * 127), Math.round(ny * 127), Math.round(nz * 127), 0)
     return index
   }
-
-  function quad(a, b, c, d) {
-    indices.push(a, b, c, a, c, d)
-  }
-
+  function quad(a, b, c, d) { indices.push(a, b, c, a, c, d) }
   function flush() {
     if (run.length < 2) return
     const closed = run[0].x === run.at(-1).x && run[0].y === run.at(-1).y
-    const points = simplifySurface(run, coarse ? Math.min(1, width * 2) : Math.min(0.1, width / 8))
+    const bulk = feature === 'infill' || feature === 'support'
+    const tolerance = !coarse ? Math.min(0.1, width / 8)
+      : bulk ? Math.min(1, width * 2) : Math.min(0.2, width / 3)
+    const points = simplifySurface(run, tolerance)
     const count = points.length
     surfaceSegments += count - 1
-    const start = positions.length / 3
-    const indexStart = indices.length
+    const start = positions.length / 3, indexStart = indices.length
     const directions = points.slice(1).map((point, i) => {
       const dx = point.x - points[i].x, dz = points[i].y - point.y
       const length = Math.hypot(dx, dz)
@@ -359,19 +370,17 @@ export function createPrintSurface(moves, moveIndices, coarse = false) {
     layerRanges.get(layer).end = positions.length / 3
     layerRanges.get(layer).indexEnd = indices.length
   }
-
-  for (let i = 0; i < moves.length; i++) {
-    const move = moves[i]
+  for (let i = 0; i < moveIndices.length; i++) {
+    if (i % 512 === 0) yield
+    const move = read(i)
     const w = move.width || 0.8, h = move.height || 0.3
-    const planar = move.start.z === move.end.z
-    if (!planar || Math.hypot(move.end.x - move.start.x, move.end.y - move.start.y) < 1e-9) {
-      return null
-    }
+    if (move.start.z !== move.end.z ||
+        Math.hypot(move.end.x - move.start.x, move.end.y - move.start.y) < 1e-9) return null
     let contiguous = previous && moveIndices[i] === previousIndex + 1 &&
       move.start.x === previous.end.x && move.start.y === previous.end.y &&
       move.start.z === previous.end.z &&
       Math.abs(w - width) <= (coarse ? Math.min(0.1, width / 10) : Math.min(0.001, width / 1000)) &&
-      h === height && (move.layer ?? 0) === layer && move.tool === previous.tool
+      h === height && (move.layer ?? 0) === layer && move.tool === previous.tool && move.feature === feature
     if (contiguous) {
       const ax = previous.end.x - previous.start.x, ay = previous.end.y - previous.start.y
       const bx = move.end.x - move.start.x, by = move.end.y - move.start.y
@@ -380,7 +389,7 @@ export function createPrintSurface(moves, moveIndices, coarse = false) {
     if (!contiguous) {
       flush()
       run = [move.start]
-      width = w; height = h; layer = move.layer ?? 0
+      width = w; height = h; layer = move.layer ?? 0; feature = move.feature
     }
     run.push(move.end)
     previous = move
@@ -389,8 +398,9 @@ export function createPrintSurface(moves, moveIndices, coarse = false) {
   flush()
   const geometry = new THREE.BufferGeometry()
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
+  // Four-byte alignment keeps packed normals in a native GPU vertex format.
+  geometry.setAttribute('normal', new THREE.Int8BufferAttribute(normals, 4, true))
   geometry.setIndex(indices)
   geometry.computeBoundingSphere()
-  return { geometry, layerRanges, sourceSegments: moves.length, surfaceSegments }
+  return { geometry, layerRanges, sourceSegments: moveIndices.length, surfaceSegments }
 }

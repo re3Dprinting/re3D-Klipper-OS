@@ -72,7 +72,7 @@ GROUPS = {
     "Carriage": [X_CARRIAGE],
     "Bed": [(BOTTOM, "GB3 Reg. Bed Assembly")],
 }
-X_BELT, Y_BELT, Z_BELT = "[10065] ", "[10066] ", "[10069] "
+X_BELT, Y_BELT, XLT_Y_BELT, Z_BELT = "[10065] ", "[10066] ", "[10067] ", "[10069] "
 BELT_SOURCES = {
     # The long Y belts span the fixed rails even though STEP parents them under the bridge.
     "Frame": [
@@ -126,7 +126,7 @@ def finish_for(part_name, group):
     part = part_name.casefold()
     if group == "Bed" and part.startswith(("[10455] ", "[10457] ")):
         return "Build surface"
-    if group in ("FrameBelts", "GantryBelts") or part.startswith((X_BELT, Y_BELT, Z_BELT)):
+    if group in ("FrameBelts", "GantryBelts") or part.startswith((X_BELT, Y_BELT, XLT_Y_BELT, Z_BELT)):
         return "Black drive belts"
     if part.startswith(CABLE_CHAIN_LINK):
         return "Black cable chains"
