@@ -8,7 +8,9 @@ On a new image, open `/digital-twin/` on the same address and port as Mainsail (
 
 On an existing re:3D OS printer, run the Configurator's **online update** on a branch with a published Digital Twin bundle, or run its **USB update** with a newer `re3d-os-update.tar`. After the normal updater reboot, open `/digital-twin/`. Online updates install the prebuilt bundle for the exact checked-out commit; if that build has not published yet, the updater stops before changing the running installation. The USB update carries the viewer and Python wheels and does not need internet access. Neither path needs Node.js on the printer.
 
-For local Linux image builds, install Node.js 24 and npm on the build host before running the usual CustomPiOS build. From `src`, run `sudo env "PATH=$PATH" bash ./build_dist` after setting up the base image and CustomPiOS paths. The script builds and stages the static viewer; the image installs the pinned Python requirements and enables `re3d-digital-twin.service`. The USB bundle builder also emits `re3d-digital-twin.tar.gz` next to the update tarball; CI publishes that same payload for online updates.
+For online updates, wait for **Publish Digital Twin Update** to succeed for the selected commit. This workflow runs separately from **Build Image**, so online updates do not wait for the full image or USB build.
+
+For local Linux image builds, install Node.js 24 and npm on the build host before running the usual CustomPiOS build. From `src`, run `sudo env "PATH=$PATH" bash ./build_dist` after setting up the base image and CustomPiOS paths. The script builds and stages the static viewer; the image installs the pinned Python requirements and enables `re3d-digital-twin.service`. The USB bundle builder packages the viewer and wheels from the completed image.
 
 If the page loads but telemetry stays disconnected, check `systemctl status re3d-digital-twin.service` and `journalctl -u re3d-digital-twin.service -b` on the printer. The gateway only listens on `127.0.0.1:8765`; use the Mainsail URL, not that port, from a browser.
 

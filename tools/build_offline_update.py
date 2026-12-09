@@ -47,12 +47,10 @@ def describe(path, kind):
     return {"size": path.stat().st_size, "unpacked_size": size, "sha256": checksum}
 
 
-def pack_digital_twin(image_root, output):
-    twin = image_root / "opt/re3d-digital-twin"
-    viewer = twin / "www/digital-twin"
-    wheels = sorted((twin / "wheels").glob("*.whl"))
+def pack_digital_twin(viewer, wheel_dir, output):
+    wheels = sorted(wheel_dir.glob("*.whl"))
     if not (viewer / "index.html").is_file() or not wheels:
-        raise ValueError("Built image is missing the Digital Twin viewer or Python wheels.")
+        raise ValueError("Missing the built Digital Twin viewer or Python wheels.")
     with tarfile.open(output, "w:gz", compresslevel=1) as archive:
         pack_tree(archive, viewer, "www/digital-twin")
         for wheel in wheels:
@@ -77,7 +75,8 @@ def build(image_root, packages, target, output):
         work = Path(directory)
         git = ["git", "-c", f"safe.directory={ROOT}", "-C", str(ROOT)]
         twin = work / TWIN_PAYLOAD
-        pack_digital_twin(image_root, twin)
+        installed = image_root / "opt/re3d-digital-twin"
+        pack_digital_twin(installed / "www/digital-twin", installed / "wheels", twin)
         pack_repo(git, twin, work / "repo.tar.gz")
         with tarfile.open(work / "software.tar.gz", "w:gz", compresslevel=1) as archive:
             for name in offline.SOFTWARE:

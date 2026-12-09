@@ -21,7 +21,7 @@ case "$mode" in
       --retry 2 --connect-timeout 15 --max-time 300 --max-filesize 536870912 \
       --output "$bundle" \
       "https://github.com/re3Dprinting/re3D-Klipper-OS/releases/download/digital-twin-${revision}/re3d-digital-twin.tar.gz"; then
-      echo "Digital Twin build is not available for ${revision}. Retry after its image build publishes the update, or use a matching USB bundle." >&2
+      echo "Digital Twin bundle could not be downloaded for ${revision}. Check the 'Publish Digital Twin Update' workflow for that commit, or use a matching USB bundle." >&2
       exit 1
     fi
     ;;
