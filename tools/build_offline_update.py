@@ -69,7 +69,6 @@ def pack_repo(git, twin, output):
         if process.wait():
             raise RuntimeError("Could not archive the OS source at HEAD.")
 
-
 def build(image_root, packages, target, output):
     with tempfile.TemporaryDirectory(prefix="re3d-bundle-", dir=output.parent) as directory:
         work = Path(directory)
