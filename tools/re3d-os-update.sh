@@ -1,10 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [ -e /etc/re3d-airgap/enabled ] || [ -e /run/re3d-airgap/enabled ]; then
+  echo "[re3D-OS update] ERROR: Updates are disabled in air-gapped mode." >&2
+  exit 1
+fi
+
+OFFLINE=0
 BRANCH="${1:-devel}"   # passed from bootstrap (not strictly required here)
 LOG_TAG="[re3D-OS update]"
 
 REPO_DIR="/opt/re3d-os-src"
+if [ "${1:-}" = "--offline" ]; then
+  if [ "$#" -ne 2 ] || [ ! -f "$2/validated.json" ]; then
+    echo "${LOG_TAG} ERROR: Offline updates require a validated, staged bundle." >&2
+    exit 1
+  fi
+  OFFLINE=1
+  BRANCH="USB bundle"
+  REPO_DIR="$(realpath "$2")/repo"
+fi
 
 # ---------- UI log/status files (live web dir, not repo src) ----------
 UI_DIR="/opt/mconfig/www"
@@ -31,7 +46,11 @@ set_status() {
 }
 
 set_progress() {
-  echo "$1" > "${PROGRESS_FILE}"
+  local progress=$1
+  if [ "${OFFLINE}" -eq 1 ]; then
+    progress=$((40 + progress * 60 / 100))
+  fi
+  echo "${progress}" > "${PROGRESS_FILE}"
 }
 
 on_error() {
@@ -48,17 +67,27 @@ SRC_MCONFIG="${REPO_DIR}/src/modules/fullpageos/filesystem/opt/mconfig/www"
 SRC_FFF="${REPO_DIR}/src/modules/fullpageos/filesystem/home/pi/printer_data/config/src/fff"
 SRC_FGF="${REPO_DIR}/src/modules/fullpageos/filesystem/home/pi/printer_data/config/src/fgf"
 SRC_COMMON="${REPO_DIR}/src/modules/fullpageos/filesystem/home/pi/printer_data/config/src/common"
+SRC_RELOAD="${REPO_DIR}/src/modules/fullpageos/filesystem/home/pi/printer_data/config/src/reload.py"
+SRC_SETUP="${REPO_DIR}/src/modules/fullpageos/filesystem/home/pi/printer_data/config/src/setup_printer.py"
 SRC_SHELL_CMDS="${REPO_DIR}/src/modules/fullpageos/filesystem/home/pi/printer_data/config/src/system_config/shell_commands"
 SRC_WAIT_HTML="${REPO_DIR}/src/modules/fullpageos/filesystem/home/pi/wait.html"
+SRC_URL_SWITCHER="${REPO_DIR}/src/modules/fullpageos/filesystem/home/pi/url-switcher"
+SRC_KIOSK_UI="${REPO_DIR}/src/modules/fullpageos/filesystem/home/pi/re3d-kiosk-ui"
+SRC_BED_CYCLING="${REPO_DIR}/src/modules/fullpageos/filesystem/home/pi/printer_data/gcodes/Bed Cycling"
 
 # Target locations on the LIVE system
 DST_MCONFIG="/opt/mconfig/www"
 DST_FFF="/home/pi/printer_data/config/src/fff"
 DST_FGF="/home/pi/printer_data/config/src/fgf"
 DST_COMMON="/home/pi/printer_data/config/src/common"
+DST_RELOAD="/home/pi/printer_data/config/src/reload.py"
+DST_SETUP="/home/pi/printer_data/config/src/setup_printer.py"
 DST_SHELL_CMDS="/usr/local/bin"
 DST_SHELL_CFG="/home/pi/printer_data/config"
 DST_WAIT_HTML="/home/pi/wait.html"
+DST_URL_SWITCHER="/home/pi/url-switcher"
+DST_KIOSK_UI="/home/pi/re3d-kiosk-ui"
+DST_BED_CYCLING="/home/pi/printer_data/gcodes/Bed Cycling"
 
 # ---------- Start ----------
 set_status "running"
@@ -70,11 +99,27 @@ log "${LOG_TAG} Branch/tag: ${BRANCH}"
 log "${LOG_TAG} Repo dir:   ${REPO_DIR}"
 log "${LOG_TAG} ------------------------------------------"
 
-# Safety check for repo clone (bootstrap already cloned / checked out devel)
-if [ ! -d "${REPO_DIR}/.git" ]; then
+# Safety check for repo clone (bootstrap already checked out the selected ref)
+if [ "${OFFLINE}" -eq 0 ] && [ ! -d "${REPO_DIR}/.git" ]; then
   log "${LOG_TAG} ERROR: ${REPO_DIR} is not a git repo. Aborting."
   set_status "error"
   exit 1
+fi
+
+# ---------- Bundled bed cycling: add missing files only ----------
+if [ -d "${SRC_BED_CYCLING}" ]; then
+  if [ -L "${DST_BED_CYCLING}" ] || { [ -e "${DST_BED_CYCLING}" ] && [ ! -d "${DST_BED_CYCLING}" ]; }; then
+    log "${LOG_TAG} WARNING: Bed Cycling destination is not a regular directory; leaving it untouched."
+  else
+    log "${LOG_TAG} Adding missing bed-cycling files (preserving all existing G-code)..."
+    sudo -u pi mkdir -p "${DST_BED_CYCLING}"
+    for bed_cycle_file in "${SRC_BED_CYCLING}/"*.gcode; do
+      [ -f "${bed_cycle_file}" ] || continue
+      rsync -a --ignore-existing --chown=pi:pi -- "${bed_cycle_file}" "${DST_BED_CYCLING}/"
+    done
+  fi
+else
+  log "${LOG_TAG} WARNING: ${SRC_BED_CYCLING} not found, skipping bed-cycling files."
 fi
 
 # ---------- 1) Configurator: /opt/mconfig/www ----------
@@ -93,12 +138,25 @@ fi
 
 log "${LOG_TAG} Fixing cgi-bin permissions (best effort)..."
 chmod -R 755 "${DST_MCONFIG}/cgi-bin/"*.sh 2>/dev/null || true
+chmod 0755 "${DST_MCONFIG}/cgi-bin/setup.py"
+chmod 0755 "${DST_MCONFIG}/cgi-bin/thingiverse_designs.py"
 
 # Sync wait.html (first-boot / flash UI) if changed
 if [ -f "${SRC_WAIT_HTML}" ]; then
   rsync -a --checksum "${SRC_WAIT_HTML}" "${DST_WAIT_HTML}"
   chown pi:pi "${DST_WAIT_HTML}" 2>/dev/null || true
 fi
+
+if [ -d "${SRC_URL_SWITCHER}" ]; then
+  log "${LOG_TAG} Syncing display switcher UI and bundled font..."
+  rsync -a --checksum --chown=pi:pi "${SRC_URL_SWITCHER}/" "${DST_URL_SWITCHER}/"
+fi
+
+log "${LOG_TAG} Deploying touchscreen-only Mainsail controls..."
+install -d -m 0755 -o pi -g pi "${DST_KIOSK_UI}"
+install -m 0644 -o pi -g pi "${SRC_KIOSK_UI}/manifest.json" "${SRC_KIOSK_UI}/mainsail.css" "${DST_KIOSK_UI}/"
+install -m 0644 -o pi -g pi "${SRC_KIOSK_UI}/background-1.3.2.js" "${SRC_KIOSK_UI}/external-navigation.js" "${SRC_KIOSK_UI}/external-error.html" "${DST_KIOSK_UI}/"
+install -m 0644 -o pi -g pi "${SRC_KIOSK_UI}/thingiverse-background.js" "${SRC_KIOSK_UI}/thingiverse-collector.js" "${SRC_KIOSK_UI}/designs-client.js" "${DST_KIOSK_UI}/"
 
 # ---------- 1b) Recovery monitor daemon ----------
 SRC_RECOVERY_PY="${REPO_DIR}/src/modules/fullpageos/filesystem/opt/mconfig/recovery_monitor.py"
@@ -121,8 +179,64 @@ else
   log "${LOG_TAG} WARNING: ${SRC_RECOVERY_SVC} not found, skipping recovery monitor service."
 fi
 
+# ---------- 1c) Systemd service files (keep older images in sync) ----------
+SRC_SYSTEMD="${REPO_DIR}/src/modules/fullpageos/filesystem/root_init/etc/systemd/system"
+
+if [ -d "${SRC_SYSTEMD}" ]; then
+  log "${LOG_TAG} Deploying systemd service files from repo..."
+  _RELOAD_NEEDED=0
+  while IFS= read -r -d '' svc_file; do
+    svc_name="$(basename "$svc_file")"
+    dst="/etc/systemd/system/${svc_name}"
+    if ! cmp -s "$svc_file" "$dst" 2>/dev/null; then
+      install -m 0644 -o root -g root "$svc_file" "$dst" || { log "${LOG_TAG} WARNING: failed to install ${svc_name}, skipping"; continue; }
+      log "${LOG_TAG}   updated ${svc_name}"
+      _RELOAD_NEEDED=1
+    fi
+  done < <(find "${SRC_SYSTEMD}" -maxdepth 1 \( -name '*.service' -o -name '*.timer' -o -name '*.path' \) -print0)
+  if [ "${_RELOAD_NEEDED}" -eq 1 ]; then
+    systemctl daemon-reload || true
+    log "${LOG_TAG} systemd daemon-reload done"
+  fi
+  # Always clean up stale WantedBy symlinks regardless of whether files changed —
+  # old images may have a graphical.target.wants symlink that prevents the service
+  # from ever starting (graphical.target completes after the session is already running).
+  if [ -L /etc/systemd/system/graphical.target.wants/flash_once.service ]; then
+    rm -f /etc/systemd/system/graphical.target.wants/flash_once.service || true
+    log "${LOG_TAG} removed stale graphical.target.wants/flash_once.service symlink"
+    systemctl daemon-reload || true
+  fi
+  # Ensure the correct multi-user.target.wants symlink exists
+  if [ ! -L /etc/systemd/system/multi-user.target.wants/flash_once.service ]; then
+    systemctl enable flash_once.service 2>/dev/null || true
+    log "${LOG_TAG} flash_once.service enabled (multi-user.target)"
+  fi
+else
+  log "${LOG_TAG} WARNING: ${SRC_SYSTEMD} not found, skipping service file deploy."
+fi
+
+# Deploy password service assets outside the mirrored public web directory.
+log "${LOG_TAG} Deploying optional HTTPS interface authentication..."
+install -m 0644 "${REPO_DIR}/src/modules/fullpageos/filesystem/opt/mconfig/auth_server.py" /opt/mconfig/auth_server.py
+install -m 0644 "${REPO_DIR}/src/modules/fullpageos/filesystem/opt/mconfig/auth.html" /opt/mconfig/auth.html
+for security_asset in security_policy.py ssh_password.py kiosk.html kiosk-client.js security.css airgap.py airgap.html prepare_keyboard.py; do
+  install -m 0644 "${REPO_DIR}/src/modules/fullpageos/filesystem/opt/mconfig/${security_asset}" "/opt/mconfig/${security_asset}"
+done
+install -m 0644 "${REPO_DIR}/src/modules/fullpageos/filesystem/opt/mconfig/offline_update.py" /opt/mconfig/offline_update.py
+install -m 0755 "${REPO_DIR}/src/modules/fullpageos/filesystem/opt/mconfig/install_auth.sh" /opt/mconfig/install_auth.sh
+install -m 0755 "${REPO_DIR}/src/modules/fullpageos/filesystem/opt/mconfig/prepare_auth_tls.sh" /opt/mconfig/prepare_auth_tls.sh
+install -d -m 0755 /opt/mconfig/nginx
+for auth_config in "${REPO_DIR}/src/modules/fullpageos/filesystem/opt/mconfig/nginx/"*.conf; do
+  install -m 0644 "${auth_config}" /opt/mconfig/nginx/
+done
+bash /opt/mconfig/install_auth.sh live
+
 # ---------- 2) Klipper configs: FFF ----------
 set_progress 20
+
+log "${LOG_TAG} Updating printer configuration reload script..."
+install -m 0644 -o pi -g pi "${SRC_RELOAD}" "${DST_RELOAD}"
+install -m 0644 -o pi -g pi "${SRC_SETUP}" "${DST_SETUP}"
 
 if [ -d "${SRC_FFF}" ]; then
   log "${LOG_TAG} Syncing FFF configs..."
@@ -165,9 +279,12 @@ set_progress 45
 
 if [ -d "${SRC_SHELL_CMDS}" ]; then
   log "${LOG_TAG} Syncing shell scripts to ${DST_SHELL_CMDS}..."
-  # Install executable scripts (non-.cfg) to /usr/local/bin
-  find "${SRC_SHELL_CMDS}" -maxdepth 1 -type f ! -name '*.cfg' -print0 \
-    | xargs -0 -I{} install -m 0755 -o root -g root "{}" "${DST_SHELL_CMDS}/"
+  # Install executable scripts (non-.cfg) to /usr/local/bin.
+  # Use a while loop so one bad file can't abort the whole step.
+  while IFS= read -r -d '' src_file; do
+    install -m 0755 -o root -g root "$src_file" "${DST_SHELL_CMDS}/" \
+      || log "${LOG_TAG} WARNING: failed to install $(basename "$src_file"), skipping"
+  done < <(find "${SRC_SHELL_CMDS}" -maxdepth 1 -type f ! -name '*.cfg' -print0)
 
   # Deploy shell_command.cfg from the template (setup_printer.py is the renderer,
   # but we can also re-run it here so the live file stays in sync with the template)
@@ -180,25 +297,28 @@ else
   log "${LOG_TAG} WARNING: Source ${SRC_SHELL_CMDS} not found, skipping shell commands."
 fi
 
+if [ -f /etc/systemd/system/update-mainsail-navi.timer ]; then
+  log "${LOG_TAG} Enabling periodic Mainsail navigation refresh..."
+  systemctl enable --now update-mainsail-navi.timer
+fi
+
 # ---------- 6) Ensure matplotlib is installed for graphstats ----------
 set_progress 50
+if [ "${OFFLINE}" -eq 1 ]; then
+  log "${LOG_TAG} Using USB-bundled software and dependencies; skipping all online installers."
+else
 log "${LOG_TAG} Ensuring matplotlib is installed (needed for graph graphs)..."
 
 log "${LOG_TAG} Installing python3-matplotlib if missing..."
-apt-get install -y python3-matplotlib || {
-  log "${LOG_TAG} ERROR: Failed to install python3-matplotlib"
-  set_status "error"
-  exit 1
-}
-
-log "${LOG_TAG} Verifying matplotlib import..."
-if ! python3 -c "import matplotlib" 2>/dev/null; then
-  log "${LOG_TAG} ERROR: matplotlib still not importable after install."
-  set_status "error"
-  exit 1
+if apt-get install -y python3-matplotlib 2>/dev/null; then
+  if python3 -c "import matplotlib" 2>/dev/null; then
+    log "${LOG_TAG} Matplotlib installed successfully."
+  else
+    log "${LOG_TAG} WARNING: matplotlib installed but import failed — graphstats may not work."
+  fi
+else
+  log "${LOG_TAG} WARNING: Failed to install python3-matplotlib (offline or apt error) — graphstats may not work."
 fi
-
-log "${LOG_TAG} Matplotlib installed successfully."
 
 # Allow git to operate on pi-owned repos when running as root
 KLIPPER_DIR="/home/pi/klipper"
@@ -225,15 +345,31 @@ if [ -d "${KLIPPER_DIR}/.git" ]; then
     log "${LOG_TAG} Klipper update available (${LOCAL_REV:0:8} → ${REMOTE_REV:0:8}). Updating..."
     log "${LOG_TAG} *** NOTE: Klipper was updated. The Archimajor board firmware must be re-flashed. ***"
     sudo systemctl stop klipper || true
-    git pull 2>&1 | tee -a "${LOG_FILE}"
+    git reset --hard "${REMOTE_REV}" 2>&1 | tee -a "${LOG_FILE}"
     log "${LOG_TAG} Updating Klipper Python dependencies..."
     /home/pi/klippy-env/bin/pip install -r "${KLIPPER_DIR}/scripts/klippy-requirements.txt" 2>&1 | tee -a "${LOG_FILE}"
     sudo systemctl start klipper || true
 
-    # Trigger the mainboard flash flow on next reboot
-    log "${LOG_TAG} Setting firstboot-splash flag for Archimajor board re-flash..."
-    touch /etc/firstboot-splash
-    systemctl enable flash_once.service 2>/dev/null || true
+    # Trigger the mainboard flash flow on next reboot (unless operator opted out via UI)
+    if [ "${RE3D_SKIP_REFLASH:-0}" != "1" ]; then
+      log "${LOG_TAG} Setting firstboot-splash flag for Archimajor board re-flash..."
+      touch /etc/firstboot-splash
+      # Ensure the service file and symlink are current before the reboot.
+      # Remove stale WantedBy symlinks from old images then re-enable cleanly.
+      SRC_FLASH_SVC="${REPO_DIR}/src/modules/fullpageos/filesystem/root_init/etc/systemd/system/flash_once.service"
+      if [ -f "${SRC_FLASH_SVC}" ]; then
+        install -m 0644 -o root -g root "${SRC_FLASH_SVC}" /etc/systemd/system/flash_once.service
+        rm -f /etc/systemd/system/graphical.target.wants/flash_once.service 2>/dev/null || true
+        rm -f /etc/systemd/system/multi-user.target.wants/flash_once.service 2>/dev/null || true
+        systemctl daemon-reload || true
+        systemctl enable flash_once.service 2>/dev/null || true
+        log "${LOG_TAG} flash_once.service updated and re-enabled"
+      else
+        systemctl enable flash_once.service 2>/dev/null || true
+      fi
+    else
+      log "${LOG_TAG} Skipping reflash flag (operator opted out via UI)."
+    fi
 
     log "${LOG_TAG} Klipper updated successfully."
   fi
@@ -256,7 +392,7 @@ if [ -d "${MOONRAKER_DIR}/.git" ]; then
   else
     log "${LOG_TAG} Moonraker update available (${LOCAL_REV:0:8} → ${REMOTE_REV:0:8}). Updating..."
     sudo systemctl stop moonraker || true
-    git pull 2>&1 | tee -a "${LOG_FILE}"
+    git reset --hard "${REMOTE_REV}" 2>&1 | tee -a "${LOG_FILE}"
     log "${LOG_TAG} Running Moonraker dependency installer..."
     sudo -u pi "${MOONRAKER_DIR}/scripts/install-moonraker.sh" -r 2>&1 | tee -a "${LOG_FILE}"
     sudo systemctl start moonraker || true
@@ -302,6 +438,7 @@ else
   fi
 fi
 
+fi
 # ---------- 9.5) Wayland/labwc migration (from X11) ----------
 set_progress 85
 
@@ -316,6 +453,10 @@ SRC_SAFE_REFRESH="${REPO_DIR}/src/modules/fullpageos/filesystem/opt/custompios/s
 
 # a) Install Wayland packages if labwc is not present
 if ! command -v labwc >/dev/null 2>&1; then
+  if [ "${OFFLINE}" -eq 1 ]; then
+    log "${LOG_TAG} ERROR: USB bundle did not provide labwc."
+    exit 1
+  fi
   log "${LOG_TAG} Installing Wayland/labwc packages..."
   apt-get update
   apt-get install -y --no-install-recommends \
@@ -346,6 +487,10 @@ LIGHTDM_EOF
 fi
 
 # d) Install re3d-kiosk Wayland session desktop file
+SRC_LIGHTDM_DROPIN="${REPO_DIR}/src/modules/fullpageos/filesystem/root_init/etc/systemd/system/update_lightdm_conf.service.d/re3d-kiosk.conf"
+install -D -m 0644 -o root -g root "${SRC_LIGHTDM_DROPIN}" \
+  /etc/systemd/system/update_lightdm_conf.service.d/re3d-kiosk.conf
+
 install -d -m 0755 /usr/share/wayland-sessions
 if [ ! -f /usr/share/wayland-sessions/re3d-kiosk.desktop ]; then
   cat > /usr/share/wayland-sessions/re3d-kiosk.desktop <<'EOF'
@@ -368,6 +513,7 @@ fi
 # e) Update kiosk scripts (including new re3d-session wrapper)
 for src_dst in \
   "${REPO_DIR}/src/modules/fullpageos/filesystem/opt/custompios/scripts/re3d-session:/opt/custompios/scripts/re3d-session" \
+  "${REPO_DIR}/src/modules/fullpageos/filesystem/opt/custompios/scripts/get_url:/opt/custompios/scripts/get_url" \
   "${SRC_RUN_ONEPAGEOS}:/opt/custompios/scripts/run_onepageos" \
   "${SRC_CHROMIUM_SCRIPT}:/opt/custompios/scripts/start_chromium_browser" \
   "${SRC_FULLSCREEN}:/opt/custompios/scripts/fullscreen" \
@@ -400,6 +546,7 @@ log "${LOG_TAG} Checking KlipperScreen..."
 KS_DIR="/home/pi/KlipperScreen"
 KS_ENV="/home/pi/klipperscreen-env"
 
+if [ "${OFFLINE}" -eq 0 ]; then
 # Ensure GTK3 / PyGObject / cage packages are present
 if ! command -v cage >/dev/null 2>&1 || ! python3 -c "import gi" >/dev/null 2>&1; then
   log "${LOG_TAG} Installing KlipperScreen system dependencies (incl. cage)..."
@@ -461,12 +608,17 @@ if [ -x "${KS_ENV}/bin/pip" ] && [ -f "${KS_REQS}" ]; then
 else
   log "${LOG_TAG} WARNING: ${KS_REQS} not found — skipping KlipperScreen dep install."
 fi
+fi
 
-# Always write correct KlipperScreen config (removes any stale/unrecognized options)
-sudo -u pi bash -c '
-  mkdir -p ~/.config/KlipperScreen
-  printf "[main]\nshow_cursor = False\n" > ~/.config/KlipperScreen/KlipperScreen.conf
-' || true
+# Deploy KlipperScreen config from repo source (always overwrite — removes stale options)
+SRC_KS_CONF="${REPO_DIR}/src/modules/fullpageos/filesystem/home/pi/printer_data/config/KlipperScreen.conf"
+if [ -f "${SRC_KS_CONF}" ]; then
+  mkdir -p /home/pi/.config/KlipperScreen
+  install -m 0644 -o pi -g pi "${SRC_KS_CONF}" /home/pi/.config/KlipperScreen/KlipperScreen.conf
+  log "${LOG_TAG} KlipperScreen.conf deployed."
+else
+  log "${LOG_TAG} WARNING: ${SRC_KS_CONF} not found — skipping KlipperScreen.conf deploy."
+fi
 
 # Ensure display mode flag exists (default: mainsail)
 if [ ! -f /etc/re3d-display-mode ]; then
@@ -499,7 +651,8 @@ DROPIN_EOF
 systemctl disable NetworkManager-wait-online.service || true
 systemctl daemon-reload || true
 
-for svc in klipper moonraker mainsail nginx crowsnest; do
+# Security-gated backends and the display must switch together at reboot, without killing this CGI updater.
+for svc in klipper mainsail; do
   log "${LOG_TAG} Restarting ${svc}.service (best-effort)..."
   systemctl restart "${svc}.service" || true
 done

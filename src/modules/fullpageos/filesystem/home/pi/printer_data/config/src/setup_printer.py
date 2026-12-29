@@ -77,6 +77,7 @@ def common_setup_printer(deposition_type_path, board, platform):
     add_config(config_path)
     #Setup theme path
     add_theme(theme_path)
+    add_template_file(COMMON_PATH / "mainsail.css", THEME_PATH / "mainsail.css", True)
 
     #Common Files Setup
     add_template_file(COMMON_PATH / "save_variables.cfg", KLIPPER_CONFIG_PATH / "save_variables.cfg")
@@ -91,6 +92,14 @@ def common_setup_printer(deposition_type_path, board, platform):
 def setup_fff_printer(printer_config, board, platform):
     custom_path = FFF_PATH / "custom"
     common_setup_printer(FFF_PATH, board, platform)
+
+    filament_175_enabled = validate_and_return_config_param(field="filament_175_enabled", config=printer_config, valid_selections=["true", "false"], default="false")
+    if filament_175_enabled == "true":
+        add_template_file(custom_path / "fff_filament_175.cfg", OUTPUT_PATH / "zzz_fff_filament_175.cfg", True)
+
+    slice_microswiss_hotends_enabled = validate_and_return_config_param(field="slice_microswiss_hotends_enabled", config=printer_config, valid_selections=["true", "false"], default="false")
+    if slice_microswiss_hotends_enabled == "true" and platform in ("regular", "xlt"):
+        add_template_file(custom_path / f"fff_slice_microswiss_{platform}.cfg", OUTPUT_PATH / "zzz_fff_slice_microswiss.cfg", True)
 
     mesh_compensation_enabled = validate_and_return_config_param(field="mesh_compensation_enabled", config=printer_config, valid_selections=["true", "false"], default="false")
     if mesh_compensation_enabled == "true":
@@ -118,5 +127,4 @@ def setup_fgf_printer(printer_config, board, platform):
     heater_bed_enabled = validate_and_return_config_param(field="heater_bed_enabled", config=printer_config, valid_selections=["true", "false"], default="true")
     if heater_bed_enabled == "true":
         add_template_file( custom_path / "fgf_heater_bed.cfg", OUTPUT_PATH / "fgf_heater_bed.cfg", False)
-
 

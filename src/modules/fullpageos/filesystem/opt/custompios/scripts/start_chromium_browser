@@ -7,13 +7,20 @@ set -u  # don't use -e; we want to keep the session alive even if something smal
 FIRSTBOOT_FLAG="/etc/firstboot-splash"
 UI_STARTED="/tmp/firstboot-ui-started"
 WAIT_HTML="/home/pi/wait.html"
-FLASH_UNIT="flash_once.service"       # <— your service name here
 LOG="/tmp/firstboot-kiosk.log"
-WATCH_TIMEOUT_SEC=900                 # 15 minutes
+
+if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+  PLATFORM=wayland
+elif [[ -n "${DISPLAY:-}" ]]; then
+  PLATFORM=x11
+else
+  echo "[$(date)] kiosk: no Wayland or X11 display in session environment" >>"$LOG"
+  exit 1
+fi
 
 flags=(
   --kiosk
-  --ozone-platform=wayland
+  "--ozone-platform=$PLATFORM"
   --touch-events=enabled
   --disable-pinch
   --noerrdialogs
@@ -28,16 +35,28 @@ flags=(
   --disable-features=TranslateUI
   --autoplay-policy=no-user-gesture-required
   --disk-cache-size=500000000
-  --load-extension=/home/pi/virtual_keyboard
+  --load-extension=/home/pi/virtual_keyboard,/home/pi/re3d-kiosk-ui
 )
 
 # ---------- One-time splash branch ----------
+if [[ -f /etc/re3d-security/lockdown || -f /run/re3d-airgap/enabled ]]; then
+  # A fresh kiosk profile cannot restore a previous PIN session or printer websocket.
+  PROFILE="$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/re3d-kiosk.XXXXXX")" || exit 1
+  trap 'rm -r -- "$PROFILE"' EXIT
+  flags+=("--user-data-dir=$PROFILE" --disk-cache-size=10485760)
+  [[ ! -f "$FIRSTBOOT_FLAG" ]] || touch "$UI_STARTED"
+  CHROME_BIN="$(command -v chromium-browser || command -v chromium || true)"
+  if [[ -z "$CHROME_BIN" ]]; then
+    echo "[$(date)] Lockdown: Chromium is unavailable; refusing an unprotected fallback." >>"$LOG"
+    exit 1
+  fi
+  "$CHROME_BIN" "${flags[@]}" --app=http://localhost/auth/kiosk
+  exit $?
+fi
+
 if [[ -f "$FIRSTBOOT_FLAG" ]]; then
   {
-    echo "[$(date)] firstboot: flag present"
-
-    # Let the systemd unit know the UI path has started
-    touch "$UI_STARTED"
+    echo "[$(date)] firstboot: flag present; display backend: $PLATFORM"
 
     CHROME_BIN="$(command -v chromium-browser || command -v chromium || true)"
     if [[ -z "${CHROME_BIN:-}" ]]; then
@@ -52,6 +71,10 @@ if [[ -f "$FIRSTBOOT_FLAG" ]]; then
     PROFILE="/home/pi/.config/chromium-firstboot"
     mkdir -p "$PROFILE"; chown -R pi:pi "$PROFILE" || true
 
+    # Remove any stale Singleton lock from a previous (unclean) session.
+    # On update reboots this is the CORRECT profile dir — NOT ~/.config/chromium.
+    rm -f "${PROFILE}"/Singleton* 2>/dev/null || true
+
     # NOTE: file:/// (three slashes) is required
     nohup "$CHROME_BIN" \
       --user-data-dir="$PROFILE" \
@@ -60,18 +83,26 @@ if [[ -f "$FIRSTBOOT_FLAG" ]]; then
       --hide-scrollbars \
       "${flags[@]}" \
       >/tmp/firstboot-chrome.log 2>&1 &
+    CHROME_PID=$!
 
-    echo "[$(date)] firstboot: started splash; starting $FLASH_UNIT"
-    systemctl start "$FLASH_UNIT" || true
+    # Release flash_once.service's wait loop after attempting to launch the UI.
+    # The service starts at multi-user.target and also has a bounded timeout.
+    touch "$UI_STARTED"
 
-    # Keep session alive while the unit runs (or until timeout)
-    end=$((SECONDS + WATCH_TIMEOUT_SEC))
-    while systemctl is-active --quiet "$FLASH_UNIT"; do
-      (( SECONDS >= end )) && { echo "[$(date)] firstboot: timeout reached"; break; }
-      sleep 2
-    done
+    echo "[$(date)] firstboot: started splash (PID $CHROME_PID); flash_once.service will start itself"
 
-    echo "[$(date)] firstboot: leaving cleanup/reboot to systemd"
+    # Block until Chromium exits — this prevents run_onepageos from looping back
+    # and launching a second Chromium against the same profile (causing a lock error).
+    # On success flash_once clears firstboot-splash and the system is power-cycled by
+    # the user; on reboot Chromium is killed and this wait returns naturally.
+    CHROME_START=$SECONDS
+    CHROME_EXIT=0
+    wait "$CHROME_PID" || CHROME_EXIT=$?
+    CHROME_RUNTIME=$(( SECONDS - CHROME_START ))
+
+    echo "[$(date)] firstboot: chromium exited after ${CHROME_RUNTIME}s (code $CHROME_EXIT); see /tmp/firstboot-chrome.log"
+    # The kiosk loop retries the UI; only the flashing service owns flash cleanup.
+    echo "[$(date)] firstboot: leaving firmware service and firstboot flag unchanged"
   } >>"$LOG" 2>&1
   exit 0
 fi

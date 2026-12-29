@@ -3,54 +3,91 @@
   /* Scoped to this tab only; uses your global tokens */
   .sys-content{
     display:grid;
-    grid-template-columns:minmax(0,1.05fr) minmax(0,1.05fr);
-    gap:12px;
+    grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);
+    gap:24px;
     align-items:flex-start;
   }
-  @media (max-width: 980px){
+  @media (max-width: 1200px){
     .sys-content{
       grid-template-columns:1fr;
     }
   }
 
   .sys-section-label{
-    font-size:10.5px;
-    font-weight:700;
-    letter-spacing:0.1em;
+    display:flex;
+    align-items:center;
+    justify-content:space-between;
+    font-size:11px;
+    font-weight:600;
+    letter-spacing:0.08em;
     text-transform:uppercase;
-    color:var(--dim);
+    color:var(--muted);
     margin:0 0 4px 2px;
+  }
+  .sys-version{font-size:10px;font-weight:400;letter-spacing:0;text-transform:none;color:var(--dim)}
+  .sys-health{grid-column:1 / -1;display:grid;gap:10px;padding:12px 16px}
+  .sys-health-toolbar{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
+  .sys-health-title{margin:0;font-size:13px;font-weight:600}
+  .sys-health-summary{flex:1;min-width:140px;font-size:11px;color:var(--muted);overflow-wrap:anywhere}
+  .sys-health-toolbar button{min-height:36px;padding:6px 10px;font-size:11px}
+  .sys-health-list{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px 16px}
+  .sys-health-row{display:grid;align-content:start;gap:3px;border-top:1px solid var(--border);padding-top:8px;min-width:0}
+  .sys-health-heading{display:flex;justify-content:space-between;align-items:center;gap:4px 8px;flex-wrap:wrap;font-size:11px;font-weight:600}
+  .sys-health-detail{font-size:11px;line-height:1.4;color:var(--muted);overflow-wrap:anywhere}
+  .sys-health-status{font-size:10px;font-weight:600}
+  .sys-health-status[data-status="ok"]{color:var(--success)}
+  .sys-health-status[data-status="warning"]{color:var(--warn)}
+  .sys-health-status[data-status="error"]{color:var(--error)}
+  .sys-health-status[data-status="unknown"]{color:var(--muted)}
+  .sys-health-help{font-size:11px;color:var(--muted)}
+  .sys-health-help summary{cursor:pointer;width:fit-content}
+  .sys-health-help p{margin:6px 0 0}
+  @media(max-width:1100px){
+    .sys-health-list{grid-template-columns:repeat(3,minmax(0,1fr))}
+  }
+  @media(max-width:650px){
+    .sys-health-list{grid-template-columns:repeat(2,minmax(0,1fr))}
   }
 
   .sys-col{
     display:flex;
     flex-direction:column;
-    gap:10px;
+    gap:20px;
   }
 
   /* Let .card provide background, border, radius, etc. */
   .sys-card{
     display:flex;
     flex-direction:column;
-    gap:8px;
+    gap:16px;
   }
 
   /* Disabled / no-update-connectivity state for update card */
   .sys-card.sys-disabled{
-    opacity:0.45;
     pointer-events:none;
   }
+  .sys-devops{border-top:1px solid var(--border);padding-top:12px}
+  .sys-devops summary{cursor:pointer;font-size:12px;color:var(--muted)}
+  .sys-devops-body{display:grid;gap:10px;margin-top:12px}
+  .sys-devops input{width:100%;min-width:0}
 
   .sys-title{
-    font-weight:800;
-    margin-bottom:4px;
+    display:flex;
+    align-items:center;
+    gap:10px;
+    font-size:16px;
+    font-weight:600;
+    margin-bottom:0;
     color:var(--gray-050);
   }
+  .sys-title .icon{color:var(--dim)}
 
   .sys-subtitle{
-    font-size:11px;
-    color:var(--gray-400);
+    font-size:12px;
+    line-height:1.6;
+    color:var(--muted);
     display:flex;
+    flex-wrap:wrap;
     align-items:center;
     justify-content:space-between;
     gap:8px;
@@ -60,39 +97,29 @@
     margin-top:4px;
     padding:10px 12px;
     border-radius:var(--radius-sm);
-    background:var(--surface-1);
+    background:var(--surface-0);
     border:1px solid var(--border);
     max-height:220px;
     overflow:auto;
     font-size:12px;
     color:var(--gray-200);
   }
+  .sys-out:empty{display:none}
 
   .mono{
     font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   }
 
-  .kv{
-    display:grid;
-    grid-template-columns:max-content 1fr;
-    gap:6px 10px;
-  }
-
   .chip{
     display:inline-block;
-    padding:2px 8px;
+    padding:4px 10px;
     border:1px solid var(--border-2);
-    border-radius:8px;
+    border-radius:999px;
     margin:2px 4px 2px 0;
     font-size:11px;
     line-height:1.3;
     white-space:nowrap;
     background:var(--surface-2);
-  }
-
-  .iface{
-    font-weight:600;
-    color:var(--gray-100);
   }
 
   .dim{
@@ -102,29 +129,33 @@
   /* Print history sub-panels */
   .ph-grid{
     display:grid;
-    gap:8px;
-    margin-top:6px;
+    gap:0;
+    margin-top:0;
   }
 
   .ph-panel{
-    border-radius:var(--radius-sm);
-    border:1px solid var(--border);
-    padding:12px;
-    background:var(--surface-0);
+    border-top:1px solid var(--border);
+    padding:20px 0;
     display:flex;
     flex-direction:column;
-    gap:6px;
+    gap:10px;
   }
+  .ph-panel:first-child{border-top:0;padding-top:4px}
+  .ph-panel:last-child{padding-bottom:0}
+  .ph-divider{font-size:10px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--dim);border-top:1px solid var(--border);padding-top:20px;margin-bottom:8px}
+  .ph-divider + .ph-panel{border-top:0;padding-top:8px}
 
   .ph-title{
+    font-size:14px;
     font-weight:600;
     color:var(--gray-050);
     margin-bottom:2px;
   }
 
   .hint{
-    font-size:11px;
-    color:var(--gray-400);
+    font-size:12px;
+    color:var(--muted);
+    overflow-wrap:anywhere;
   }
 
   /* Match the network tab's button row behavior */
@@ -132,6 +163,7 @@
     display:flex;
     align-items:center;
     justify-content:flex-end;
+    flex-wrap:wrap;
     gap:8px;
   }
 
@@ -151,18 +183,155 @@
   .modal h3{margin:0; font-size:16px; font-weight:800; color:var(--fg);}
   .modal p{margin:0; color:var(--muted); font-size:13px; line-height:1.5;}
   .modal .actions{display:flex; gap:8px; justify-content:flex-end; margin-top:4px;}
-  .btn-ghost{background:var(--surface-3); color:var(--fg); border:1px solid var(--border-2);box-shadow:none}
-  .btn-ghost:hover{filter:brightness(1.25)}
+  .sys-display-options{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:4px}
+  .sys-display-options button{white-space:normal}
+  .sys-upload-picker:focus-within{box-shadow:var(--focus-ring);border-radius:var(--radius-sm)}
+  @media(max-width:650px){
+    .sys-display-options{grid-template-columns:1fr}
+  }
 </style>
 
+<script>
+(() => {
+  const refresh = document.getElementById('sys-health-refresh');
+  const summary = document.getElementById('sys-health-summary');
+  const list = document.getElementById('sys-health-list');
+  const labels = { ok: 'OK', warning: 'Warning', error: 'Critical', unknown: 'Unavailable' };
+  const readings = new Map();
+  const rows = new Map();
+  let controller = null;
+  let pollTimer = null;
+  let lastFullCheck = null;
+  let stopped = false;
+
+  async function loadHealth(forceFull = false, manual = false) {
+    if (stopped || document.hidden || !list.isConnected || controller) return;
+    const started = Date.now();
+    const full = forceFull || lastFullCheck === null || started - lastFullCheck >= 30000;
+    const requestController = new AbortController();
+    controller = requestController;
+    if (manual) refresh.disabled = true;
+    list.setAttribute('aria-busy', 'true');
+    if (!readings.size) summary.textContent = 'Loading system health...';
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      requestController.abort();
+    }, 15000);
+    try {
+      const response = await fetch('/cgi-bin/system_health.sh' + (full ? '' : '?scope=live'), {
+        cache: 'no-store', signal: requestController.signal
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      if (!Array.isArray(data.checks) || !data.checks.length ||
+          data.checks.some(check => !check || typeof check.label !== 'string' ||
+            typeof check.detail !== 'string' || !Object.hasOwn(labels, check.status))) {
+        throw new Error('Invalid system health response');
+      }
+      if (stopped || document.hidden || !list.isConnected || requestController.signal.aborted) return;
+      for (const check of data.checks) {
+        let elements = rows.get(check.label);
+        if (!elements) {
+          const row = document.createElement('div');
+          row.className = 'sys-health-row';
+          const heading = document.createElement('div');
+          heading.className = 'sys-health-heading';
+          const label = document.createElement('span');
+          label.textContent = check.label;
+          const status = document.createElement('span');
+          status.className = 'sys-health-status';
+          heading.append(label, status);
+          const detail = document.createElement('div');
+          detail.className = 'sys-health-detail';
+          row.append(heading, detail);
+          list.appendChild(row);
+          elements = { status, detail };
+          rows.set(check.label, elements);
+        }
+        elements.status.dataset.status = check.status;
+        elements.status.textContent = labels[check.status];
+        elements.detail.textContent = check.detail;
+        readings.set(check.label, check);
+      }
+      if (full) lastFullCheck = started;
+      const checks = Array.from(readings.values());
+      const attention = checks.filter(check => ['warning', 'error'].includes(check.status)).length;
+      const unknown = checks.filter(check => check.status === 'unknown').length;
+      const state = attention || unknown
+        ? `${attention} need attention; ${unknown} unavailable.`
+        : 'All checks OK.';
+      summary.textContent = `${state} Last checked: ${new Date().toLocaleTimeString()}`;
+    } catch (error) {
+      if (requestController.signal.aborted && !timedOut) return;
+      if (!stopped && !document.hidden && list.isConnected) {
+        summary.textContent = 'Unable to load system health: ' +
+          (error.name === 'AbortError' ? 'Request timed out.' : error.message) +
+          (readings.size ? ' Showing last readings (stale).' : '') + ' Retrying automatically.';
+      }
+    } finally {
+      clearTimeout(timeout);
+      controller = null;
+      if (manual) refresh.disabled = false;
+      list.setAttribute('aria-busy', 'false');
+      if (!stopped && !document.hidden && requestController.signal.aborted && !timedOut) {
+        loadHealth(true);
+      }
+    }
+  }
+
+  function pause() {
+    clearInterval(pollTimer);
+    pollTimer = null;
+    if (controller) controller.abort();
+  }
+
+  function onVisibilityChange() {
+    if (document.hidden) {
+      pause();
+      summary.textContent = 'Live updates paused while this page is hidden.';
+    } else if (!stopped) {
+      loadHealth(true);
+      if (pollTimer === null) pollTimer = setInterval(() => loadHealth(), 5000);
+    }
+  }
+
+  const observer = new MutationObserver(() => {
+    if (!list.isConnected) {
+      stopped = true;
+      pause();
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    }
+  });
+  observer.observe(document.getElementById('page'), { childList: true });
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  refresh.addEventListener('click', () => loadHealth(true, true));
+  onVisibilityChange();
+})();
+</script>
+
 <div class="content sys-content">
-  <!-- Left column: system actions / network -->
+  <section class="card sys-health" aria-labelledby="sys-health-title">
+    <div class="sys-health-toolbar">
+      <h2 class="sys-health-title" id="sys-health-title">System Health</h2>
+      <div class="sys-health-summary" id="sys-health-summary" role="status" aria-live="polite">Loading system health...</div>
+      <button type="button" class="btn-ghost" id="sys-health-refresh">Refresh health</button>
+    </div>
+    <div class="sys-health-list" id="sys-health-list" aria-busy="true"></div>
+    <details class="sys-health-help">
+      <summary>About these checks</summary>
+      <p>CPU temperature/load, memory and uptime update every 5 seconds; storage, power flags and services every 30 seconds. Updates pause when you leave this tab or hide the page. Read-only host diagnostics; service status does not indicate printer readiness. Warnings: CPU temperature at 75 C (critical at 85 C), 1-minute load at CPU core count, memory/storage at 85% (critical at 95%). Power history is since boot.</p>
+    </details>
+  </section>
+
+  <!-- Left column: system actions -->
   <div class="sys-col">
-    <div class="sys-section-label">System v1.4.0</div>
+    <div class="sys-section-label">Device &amp; software<span class="sys-version">v1.4.3-47</span></div>
 
     <!-- OS / Configurator Update -->
     <div class="card sys-card" id="update-card">
-      <div class="sys-title">System Update</div>
+      <div class="sys-title"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4 M4 16v5h16v-5"/></svg>System Update</div>
       <div class="sys-subtitle">
         <span>
           Pulls the latest Configurator UI, machine configs, Klipper, Moonraker, and Mainsail
@@ -173,6 +342,20 @@
       <div class="hint" id="update-offline-hint" style="display:none;margin-top:2px;">
         Internet connection required to check for or install updates.
       </div>
+      <div class="hint" id="update-branch-current">Loading update branch...</div>
+      <details class="sys-devops">
+        <summary>DevOps</summary>
+        <div class="sys-devops-body">
+          <div class="hint">Test a branch from re3D-Klipper-OS. The saved branch survives updates and reboots. Other software repositories are unaffected. Development branches may be unstable.</div>
+          <label for="update-branch">Update branch</label>
+          <input id="update-branch" type="text" maxlength="255" placeholder="devel" autocomplete="off" spellcheck="false" disabled>
+          <div class="btn-row">
+            <button type="button" class="btn-ghost" id="update-branch-save" disabled>Save branch</button>
+            <button type="button" class="btn-ghost" id="update-branch-reset" disabled>Use devel</button>
+          </div>
+          <div class="hint" id="update-branch-status" role="status" aria-live="polite"></div>
+        </div>
+      </details>
       <div id="klipper-card-warn" style="display:none;
         background:var(--warn-bg); border:1px solid var(--warn-border); border-radius:6px;
         padding:8px 12px; margin-top:6px; color:#fed7aa; font-size:12.5px; line-height:1.4;">
@@ -180,38 +363,87 @@
         The Archimajor board will need to be re-flashed after this update.
       </div>
       <div class="btn-row">
-        <button type="button" id="btn-check-update" disabled>Check for Updates</button>
-        <button type="button" id="btn-update" disabled>Run Update</button>
+        <button type="button" class="btn-ghost" id="btn-check-update" disabled>Check for Updates</button>
+        <button type="button" class="btn-primary" id="btn-update" disabled>Run Update</button>
       </div>
       <div class="sys-out mono" id="out-update"></div>
     </div>
 
-    <!-- Network Info -->
     <div class="card sys-card">
-      <div class="sys-title">Network Info</div>
+      <div class="sys-title">Update from USB</div>
+      <div class="hint">Download the re3d-os-usb-update build artifact on an online computer, extract it, and copy <strong>re3d-os-update.tar</strong> to the root of a USB drive. Insert the drive into the printer. No internet is required; Air-gap mode must be off.</div>
+      <div class="btn-row">
+        <button type="button" class="btn-ghost" id="btn-check-usb-update">Check USB bundle</button>
+        <button type="button" class="btn-primary" id="btn-usb-update" disabled>Update from USB</button>
+      </div>
+      <div class="sys-out mono" id="out-usb-update" role="status" aria-live="polite"></div>
+    </div>
+
+    <div class="card sys-card">
+      <div class="sys-title">Printer Security</div>
       <div class="sys-subtitle">
-        Hostname, IPv4 addresses, and MAC per interface.
+        Choose Off, Basic browser protection, or Lockdown with a touchscreen PIN and restricted services.
+        Manage web credentials and the separate pi password in Security settings.
       </div>
-      <div class="sys-out mono" id="netinfo">
-        <div class="kv">
-          <div class="dim">Hostname</div><div id="ni-host">resolving…</div>
-        </div>
-        <div id="ni-ifs" style="margin-top:8px"></div>
+      <div class="sys-subtitle">
+        Basic permits unencrypted HTTP; Lockdown requires HTTPS.
+        Verify the printer's certificate fingerprint before trusting it.
       </div>
+      <div class="btn-row">
+        <a class="btn btn-ghost" href="/auth/settings">Security settings</a>
+        <a class="btn btn-ghost" href="/auth/login">Login / logout</a>
+      </div>
+    </div>
+
+    <div class="card sys-card">
+      <div class="sys-title">Air-gapped mode</div>
+      <div class="sys-subtitle">Disable Ethernet, wireless and physical keyboards; keep touchscreen and USB access.
+        Enable or disable with the shared touchscreen PIN, then reboot. No administrator password needed.</div>
+      <div class="btn-row"><a class="btn btn-ghost" href="/auth/airgap-settings">Air-gap settings</a></div>
     </div>
 
     <!-- Display Mode -->
     <div class="card sys-card">
-      <div class="sys-title">Display Mode</div>
+      <div class="sys-title"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4 M8 21h8"/></svg>Display Mode</div>
       <div class="sys-subtitle">
         <span>Choose the touchscreen interface. A reboot is required to switch.</span>
         <span class="chip dim" id="display-mode-pill">Loading…</span>
       </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:4px;">
-        <button type="button" id="btn-use-mainsail" disabled>Mainsail (Chromium)</button>
-        <button type="button" id="btn-use-klipperscreen" disabled>KlipperScreen</button>
+      <div class="sys-display-options">
+        <button type="button" class="btn-ghost" id="btn-use-mainsail" disabled>Mainsail (Chromium)</button>
+        <button type="button" class="btn-ghost" id="btn-use-klipperscreen" disabled>KlipperScreen</button>
       </div>
       <div class="hint" id="display-mode-hint" style="display:none;margin-top:4px;"></div>
+    </div>
+
+    <div class="card sys-card">
+      <div class="sys-title">Guided Setup</div>
+      <div class="sys-subtitle">Walk through machine, network, and display settings. Each visit starts at Machine.</div>
+      <div class="btn-row">
+        <a class="btn btn-ghost" href="/?setup=1">Open Setup Wizard</a>
+      </div>
+    </div>
+
+    <!-- Mainboard Firmware -->
+    <div class="card sys-card">
+      <div class="sys-title">Customer Open-box Setup</div>
+      <div class="sys-subtitle">For operations: schedule the customer welcome, precautions, and network setup for the next boot. Machine and display settings are preserved.</div>
+      <div class="btn-row">
+        <button type="button" class="btn-ghost" id="btn-schedule-openbox">Schedule Open-box Setup</button>
+      </div>
+      <div class="hint" id="openbox-schedule-result" role="status" aria-live="polite"></div>
+    </div>
+
+    <!-- Mainboard Firmware -->
+    <div class="card sys-card">
+      <div class="sys-title"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4m6-4v4 M9 18v4m6-4v4 M2 9h4m-4 6h4 M18 9h4m-4 6h4"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>Mainboard Firmware</div>
+      <div class="sys-subtitle">
+        Manually trigger a firmware re-flash on the Archimajor board. The printer will reboot
+        and show the flash screen — keep the USB cable connected throughout.
+      </div>
+      <div class="btn-row">
+        <button type="button" class="btn-ghost" id="btn-reflash-board">Reflash Board</button>
+      </div>
     </div>
   </div>
 
@@ -221,18 +453,18 @@
 
     <!-- Calibration & Print Report -->
     <div class="card sys-card">
-      <div class="sys-title">Calibration &amp; Print Report</div>
+      <div class="sys-title"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10l4 4v14H5V3Z M14 3v5h5 M9 16v-3m3 3v-6m3 6v-4"/></svg>Calibration &amp; Print Report</div>
       <div class="sys-subtitle">
         Open a summary page showing calibration profiles and print history metrics for this machine.
       </div>
       <div class="btn-row">
-        <button type="button" id="btn-report">Open Report</button>
+        <button type="button" class="btn-ghost" id="btn-report">Open Report</button>
       </div>
     </div>
 
     <!-- Print History -->
     <div class="card sys-card">
-      <div class="sys-title">Print History</div>
+      <div class="sys-title"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 3 8 M3 5v6h6 M12 7v5l3 2"/></svg>Print History</div>
       <div class="sys-subtitle">
         Save/restore Moonraker’s print-history database and gcode files.
       </div>
@@ -245,7 +477,7 @@
             <div class="hint">Saves file bundle to USB drive.</div>
           </div>
           <div class="btn-row">
-            <button type="submit">Save to USB</button>
+            <button type="submit" class="btn-ghost">Save to USB</button>
           </div>
           <div class="sys-out mono" id="out-save"></div>
         </form>
@@ -260,10 +492,43 @@
             </div>
           </div>
           <div class="btn-row">
-            <button type="submit">Restore from USB</button>
+            <button type="submit" class="btn-ghost">Restore from USB</button>
           </div>
           <div class="sys-out mono" id="out-restore"></div>
         </form>
+
+        <!-- Web divider -->
+        <div class="ph-divider">Via browser</div>
+
+        <!-- Download bundle to browser -->
+        <div class="ph-panel">
+          <div>
+            <div class="ph-title">Download bundle</div>
+            <div class="hint">Download the current history bundle directly to your computer.</div>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn-ghost" id="btn-download-bundle">Download Bundle</button>
+          </div>
+          <div class="sys-out mono" id="out-download" style="display:none"></div>
+        </div>
+
+        <!-- Upload & restore from browser -->
+        <div class="ph-panel">
+          <div>
+            <div class="ph-title">Restore from uploaded bundle</div>
+            <div class="hint">Upload a <code>.tgz</code> bundle to restore history from your computer.</div>
+          </div>
+          <div class="sys-upload-picker" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:2px;">
+            <label class="btn btn-ghost" style="cursor:pointer;margin:0;" for="input-upload-bundle">Choose file…</label>
+            <input type="file" id="input-upload-bundle" accept=".tgz,application/gzip"
+              style="position:absolute;opacity:0;pointer-events:none;width:1px;height:1px;">
+            <span id="upload-filename" class="dim" style="font-size:11px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;"></span>
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn-ghost" id="btn-upload-restore" disabled>Upload &amp; Restore</button>
+          </div>
+          <div class="sys-out mono" id="out-upload" style="display:none"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -284,6 +549,12 @@
       A Klipper firmware update is available. After this update completes and the system reboots,
       <strong style="color:#fbbf24;">the Archimajor board must be re-flashed</strong> with the new firmware.
     </div>
+    <div id="reflash-checkbox-wrap" style="display:none;margin:6px 0 0;padding:4px 2px">
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;user-select:none;color:var(--fg)">
+        <input type="checkbox" id="reflash-checkbox" checked style="width:15px;height:15px;accent-color:var(--warn)">
+        <span>Reflash Archimajor board firmware after reboot <span style="color:var(--gray-400);font-size:12px">(recommended)</span></span>
+      </label>
+    </div>
     <div class="actions">
       <button class="btn-ghost" id="update-cancel" type="button">Cancel</button>
       <button id="update-run" type="button">Run update</button>
@@ -291,6 +562,95 @@
     <div class="hint mono" id="update-status"></div>
   </div>
 </div>
+
+<!-- Reflash Board Modal -->
+<div class="modal-wrap" id="reflash-modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="reflash-title">
+    <h3 id="reflash-title">Reflash Archimajor board?</h3>
+    <p>
+      This will schedule a firmware flash on the next boot and immediately reboot the printer.
+      The flash screen will appear &mdash; keep the USB cable connected throughout.
+    </p>
+    <div class="actions">
+      <button class="btn-ghost" id="reflash-cancel" type="button">Cancel</button>
+      <button id="reflash-confirm" type="button">Reflash &amp; Reboot</button>
+    </div>
+    <div class="hint mono" id="reflash-status"></div>
+  </div>
+</div>
+
+<!-- Upload Restore Modal -->
+<div class="modal-wrap" id="upload-modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title">
+    <h3 id="upload-modal-title">Restore from uploaded bundle?</h3>
+    <p>
+      Upload <strong id="upload-modal-fname" style="color:var(--gray-100)"></strong> and restore
+      print history? The current Moonraker database will be backed up, then overwritten,
+      and Moonraker will restart.
+    </p>
+    <div class="actions">
+      <button class="btn-ghost" id="upload-modal-cancel" type="button">Cancel</button>
+      <button id="upload-modal-confirm" type="button">Upload &amp; Restore</button>
+    </div>
+    <div class="hint mono" id="upload-modal-status"></div>
+  </div>
+</div>
+
+<div class="modal-wrap" id="openbox-modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="openbox-modal-title">
+    <h3 id="openbox-modal-title">Schedule customer open-box setup?</h3>
+    <p>The next boot will show the unpacking guide and network choices instead of normal setup or printer control. This does not reboot now. The guide will keep appearing on boot until the customer finishes it.</p>
+    <p>The guide summarizes key steps from the Gigabot 4 Getting Started Guide. Customers should still read the complete guide before operating the printer.</p>
+    <div class="actions">
+      <button type="button" class="btn-ghost" id="openbox-cancel">Cancel</button>
+      <button type="button" id="openbox-schedule">Schedule for next boot</button>
+    </div>
+    <div class="hint" id="openbox-schedule-status" role="status" aria-live="polite"></div>
+  </div>
+</div>
+
+<script id="openbox-scheduler">
+(() => {
+  const button = document.getElementById('btn-schedule-openbox');
+  const modal = document.getElementById('openbox-modal');
+  const cancel = document.getElementById('openbox-cancel');
+  const schedule = document.getElementById('openbox-schedule');
+  const status = document.getElementById('openbox-schedule-status');
+  const result = document.getElementById('openbox-schedule-result');
+  button.addEventListener('click', () => {
+    status.textContent = '';
+    modal.hidden = false;
+    cancel.focus();
+  });
+  cancel.addEventListener('click', () => {
+    modal.hidden = true;
+    button.focus();
+  });
+  schedule.addEventListener('click', async () => {
+    schedule.disabled = true;
+    cancel.disabled = true;
+    status.textContent = 'Scheduling...';
+    try {
+      const response = await fetch('/cgi-bin/setup.py', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({step: 'openbox'}),
+        cache: 'no-store'
+      });
+      const data = await response.json();
+      if (!response.ok || data.error) throw new Error(data.error || `Request failed (${response.status})`);
+      modal.hidden = true;
+      result.textContent = 'Open-box setup scheduled for the next boot. The printer has not been rebooted.';
+      button.focus();
+    } catch (error) {
+      status.textContent = `Unable to schedule open-box setup: ${error.message || error}`;
+    } finally {
+      schedule.disabled = false;
+      cancel.disabled = false;
+    }
+  });
+})();
+</script>
 
 <script>
 (() => {
@@ -301,10 +661,80 @@
   const updatePill      = document.getElementById('update-check-pill');
   const updateCard      = document.getElementById('update-card');
   const offlineHint     = document.getElementById('update-offline-hint');
+  const branchInput     = document.getElementById('update-branch');
+  const branchSave      = document.getElementById('update-branch-save');
+  const branchReset     = document.getElementById('update-branch-reset');
+  const branchCurrent   = document.getElementById('update-branch-current');
+  const branchStatus    = document.getElementById('update-branch-status');
 
   // "canUpdate" = "this machine can actually reach the update source"
   let canUpdate = false;
   let connectivityChecked = false;
+  let savedBranch = null;
+  let branchBusy = false;
+  let checkingUpdates = false;
+
+  function branchReady(){
+    return savedBranch !== null && !branchBusy && branchInput.value === savedBranch;
+  }
+
+  function syncUpdateControls(){
+    const ready = canUpdate && branchReady() && !checkingUpdates;
+    if (btnUpdate) btnUpdate.disabled = !ready;
+    if (btnCheckUpdate) btnCheckUpdate.disabled = !ready;
+    if (branchInput) branchInput.disabled = !canUpdate || branchBusy || checkingUpdates;
+    if (branchSave) branchSave.disabled = !canUpdate || branchBusy || checkingUpdates;
+    if (branchReset) branchReset.disabled = !canUpdate || branchBusy || checkingUpdates;
+  }
+
+  async function loadUpdateBranch(){
+    try{
+      const r = await fetch('/cgi-bin/update_branch.sh', {cache:'no-store'});
+      const text = (await r.text()).trim();
+      if (!r.ok || !text) throw new Error(text || 'HTTP ' + r.status);
+      savedBranch = text;
+      branchInput.value = text;
+      branchCurrent.textContent = 'Update branch: ' + text;
+    }catch(err){
+      branchCurrent.textContent = 'Unable to load update branch.';
+      branchStatus.textContent = 'Error: ' + err.message;
+    }
+    syncUpdateControls();
+  }
+
+  async function saveUpdateBranch(branch){
+    if (!canUpdate || branchBusy || checkingUpdates) return;
+    branchBusy = true;
+    syncUpdateControls();
+    branchStatus.textContent = 'Verifying and saving branch...';
+    try{
+      const r = await fetch('/cgi-bin/update_branch.sh', {
+        method:'POST', cache:'no-store',
+        headers:{'Content-Type':'text/plain; charset=utf-8'}, body:branch
+      });
+      const text = (await r.text()).trim();
+      if (!r.ok || !text) throw new Error(text || 'HTTP ' + r.status);
+      savedBranch = text;
+      branchInput.value = text;
+      branchCurrent.textContent = 'Update branch: ' + text;
+      branchStatus.textContent = 'Saved. Future updates will use ' + text + ' until you change it.';
+      setUpdatePill('Branch changed; check required', 'muted');
+      if (outUpdate) outUpdate.textContent = '';
+    }catch(err){
+      branchStatus.textContent = 'Branch not saved: ' + err.message;
+    }finally{
+      branchBusy = false;
+      syncUpdateControls();
+    }
+    if (branchReady()) await checkForUpdates(false);
+  }
+
+  if (branchInput) branchInput.addEventListener('input', () => {
+    branchStatus.textContent = branchInput.value === savedBranch ? '' : 'Save this branch before checking or running updates.';
+    syncUpdateControls();
+  });
+  if (branchSave) branchSave.addEventListener('click', () => saveUpdateBranch(branchInput.value));
+  if (branchReset) branchReset.addEventListener('click', () => saveUpdateBranch('devel'));
 
   function setUpdatePill(text, tone){
     if (!updatePill) return;
@@ -338,8 +768,6 @@
     if (canUpdate){
       if (updateCard) updateCard.classList.remove('sys-disabled');
       if (offlineHint) offlineHint.style.display = 'none';
-      if (btnUpdate) btnUpdate.disabled = false;
-      if (btnCheckUpdate) btnCheckUpdate.disabled = false;
 
       // Reset pill to show it's ready to check for updates
       setUpdatePill('Ready to check', 'muted');
@@ -356,6 +784,7 @@
         outUpdate.textContent = 'Updates require an active internet connection.';
       }
     }
+    syncUpdateControls();
   }
 
   async function checkUpdateConnectivity(){
@@ -369,6 +798,19 @@
     if (updateCard) updateCard.classList.add('sys-disabled');
 
     try{
+      const isolationResponse = await fetch('/auth/airgap', {cache:'no-store'});
+      if (!isolationResponse.ok) throw new Error('Unable to verify air-gap mode');
+      const isolation = await isolationResponse.json();
+      if (typeof isolation.enabled !== 'boolean' || typeof isolation.applied !== 'boolean') {
+        throw new Error('Invalid air-gap status');
+      }
+      if (isolation.enabled || isolation.applied) {
+        applyUpdateConnectivity(false);
+        setUpdatePill('Air-gapped mode', 'muted');
+        if (offlineHint) offlineHint.textContent = 'Updates are disabled by air-gap policy.';
+        if (outUpdate) outUpdate.textContent = 'Disable air-gapped mode on the touchscreen and reboot before updating.';
+        return;
+      }
       const r = await fetch('/cgi-bin/check_update_connectivity.sh?ts=' + Date.now(), {cache:'no-store'});
       if (!r.ok){
         throw new Error('HTTP ' + r.status);
@@ -396,6 +838,9 @@
       setUpdatePill('No internet for updates', 'error');
       return;
     }
+    if (!branchReady() || checkingUpdates) return;
+    checkingUpdates = true;
+    syncUpdateControls();
 
     if (updatePill){
       setUpdatePill(manual ? 'Checking…' : 'Auto-checking…', 'muted');
@@ -420,21 +865,25 @@
       const klipperCardWarn = document.getElementById('klipper-card-warn');
       const klipperModalWarn = document.getElementById('klipper-warn');
 
+      const reflashWrap = document.getElementById('reflash-checkbox-wrap');
       if (firstToken === 'UP_TO_DATE'){
         setUpdatePill('Up to date', 'ok');
         if (klipperCardWarn) klipperCardWarn.style.display = 'none';
         if (klipperModalWarn) klipperModalWarn.style.display = 'none';
+        if (reflashWrap) reflashWrap.style.display = 'none';
       }else if (firstToken === 'UPDATE_AVAILABLE'){
         setUpdatePill('Update available', 'warn');
         if (hasKlipperUpdate){
           if (klipperCardWarn) klipperCardWarn.style.display = 'block';
           if (klipperModalWarn) klipperModalWarn.style.display = 'block';
+          if (reflashWrap) reflashWrap.style.display = 'block';
         }else{
           if (klipperCardWarn) klipperCardWarn.style.display = 'none';
           if (klipperModalWarn) klipperModalWarn.style.display = 'none';
+          if (reflashWrap) reflashWrap.style.display = 'none';
         }
       }else{
-        setUpdatePill('Check complete', 'muted');
+        setUpdatePill('Check failed', 'error');
       }
 
       if (outUpdate && text){
@@ -445,6 +894,9 @@
       if (outUpdate){
         outUpdate.textContent = 'Error during update check: ' + err;
       }
+    }finally{
+      checkingUpdates = false;
+      syncUpdateControls();
     }
   }
 
@@ -456,6 +908,7 @@
 
   // Auto-connectivity check + auto-update-check when System tab loads
   (async () => {
+    await loadUpdateBranch();
     await checkUpdateConnectivity();
     if (canUpdate){
       checkForUpdates(false);
@@ -469,7 +922,7 @@
   const updateStatus    = document.getElementById('update-status');
 
   function openUpdateModal(){
-    if (!updateModal || !canUpdate) return;
+    if (!updateModal || !canUpdate || !branchReady()) return;
     updateModal.hidden = false;
     if (updateStatus) updateStatus.textContent = '';
     if (updateRunBtn) updateRunBtn.disabled = false;
@@ -504,11 +957,15 @@
 
   if (updateRunBtn){
     updateRunBtn.addEventListener('click', () => {
-      if (!canUpdate) return;
+      if (!canUpdate || !branchReady() || checkingUpdates) return;
       if (updateStatus) updateStatus.textContent = 'Starting update…';
       updateRunBtn.disabled = true;
       if (updateCancelBtn) updateCancelBtn.disabled = true;
-      window.location.href = '/tabs/updating.html?start=1';
+      const reflashCb   = document.getElementById('reflash-checkbox');
+      const reflashWrap = document.getElementById('reflash-checkbox-wrap');
+      const doReflash   = (reflashWrap && reflashWrap.style.display !== 'none' && reflashCb)
+                          ? (reflashCb.checked ? '1' : '0') : '1';
+      window.location.href = '/tabs/updating.html?start=1&reflash=' + doReflash + '&cachebust=' + Date.now();
     });
   }
 
@@ -519,6 +976,41 @@
   }
 
   // ---- Save history to USB ----
+  const checkUsb = document.getElementById('btn-check-usb-update');
+  const runUsb = document.getElementById('btn-usb-update');
+  const outUsb = document.getElementById('out-usb-update');
+  let usbReady = false;
+  if (checkUsb && runUsb && outUsb){
+    checkUsb.addEventListener('click', async () => {
+      usbReady = false;
+      checkUsb.disabled = true;
+      runUsb.disabled = true;
+      outUsb.textContent = 'Checking USB bundle integrity and compatibility. This may take a few minutes...';
+      try{
+        const response = await fetch('/cgi-bin/usb_update.sh', {cache:'no-store'});
+        if (!response.ok) throw new Error(await response.text());
+        const bundle = await response.json();
+        if (!/^[0-9a-f]{40,64}$/.test(bundle.commit) || !bundle.compatibility) {
+          throw new Error('Invalid USB bundle response.');
+        }
+        outUsb.textContent = 'Ready: ' + bundle.commit.slice(0, 12) + '\nBuilt: ' + bundle.built_at +
+          '\nArchitecture: ' + bundle.compatibility.architecture;
+        usbReady = true;
+        runUsb.disabled = false;
+      }catch(error){
+        outUsb.textContent = 'USB update unavailable: ' + error.message;
+      }finally{
+        checkUsb.disabled = false;
+      }
+    });
+    runUsb.addEventListener('click', () => {
+      if (!usbReady) return;
+      if (!window.confirm('Install this trusted USB update and reboot? The printer must be idle. If Klipper changes, the mainboard will need to be re-flashed. Do not remove power during the update.')) return;
+      runUsb.disabled = true;
+      window.location.href = '/tabs/updating.html?start=1&source=usb&cachebust=' + Date.now();
+    });
+  }
+
   const saveForm = document.getElementById('save-history-form');
   const outSave  = document.getElementById('out-save');
   if (saveForm && outSave){
@@ -549,54 +1041,97 @@
     });
   }
 
-  // ---- Network Info (hostname + per-interface IPv4 + MAC) ----
-  const hostSpan = document.getElementById('ni-host');
-  const ifsDiv   = document.getElementById('ni-ifs');
-
-  function renderInterfaces(arr){
-    ifsDiv.innerHTML = '';
-    if (!arr || !arr.length){
-      ifsDiv.textContent = 'No active interfaces.';
-      return;
-    }
-    arr.forEach(({if:ifname, mac, ipv4, state})=>{
-      const wrap = document.createElement('div');
-      wrap.style.marginBottom = '8px';
-      const ips = (ipv4 && ipv4.length)
-        ? ipv4.map(ip=>`<span class="chip">${ip}</span>`).join(' ')
-        : '<span class="dim">—</span>';
-      const macChip = mac ? `<span class="chip">${mac}</span>` : '<span class="dim">—</span>';
-      wrap.innerHTML = `
-        <div class="iface">${ifname} <span class="dim">(${state||'unknown'})</span></div>
-        <div>IPv4: ${ips}</div>
-        <div>MAC: ${macChip}</div>
-      `;
-      ifsDiv.appendChild(wrap);
+  // ---- Download history bundle to browser ----
+  const btnDownload = document.getElementById('btn-download-bundle');
+  const outDownload = document.getElementById('out-download');
+  if (btnDownload){
+    btnDownload.addEventListener('click', () => {
+      if (outDownload){ outDownload.style.display = ''; outDownload.textContent = 'Preparing bundle — download will start shortly…'; }
+      btnDownload.disabled = true;
+      const a = document.createElement('a');
+      a.href = '/cgi-bin/download_history.sh?ts=' + Date.now();
+      a.download = '';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => {
+        btnDownload.disabled = false;
+        if (outDownload) outDownload.textContent = 'Download triggered. Check your browser downloads.';
+      }, 3000);
     });
   }
 
-  (async ()=>{
-    try{
-      const r = await fetch('/cgi-bin/net_info.sh', {cache:'no-store'});
-      if (r.ok){
-        const j = await r.json();
-        hostSpan.textContent = j.hostname || 'unknown';
-        renderInterfaces(j.interfaces || []);
-        return;
-      }
-      throw new Error('net_info.sh not available');
-    }catch(_){
-      try{
-        const r2 = await fetch('/cgi-bin/host_ip.sh', {cache:'no-store'});
-        const t  = r2.ok ? (await r2.text()).trim() : '';
-        hostSpan.textContent = '(unknown)';
-        renderInterfaces([{if:'lan', mac:'', ipv4: t? [t]: [], state:'up'}]);
-      }catch{
-        hostSpan.textContent = 'unknown';
-        renderInterfaces([]);
-      }
+  // ---- Upload & restore from browser ----
+  const inputUpload  = document.getElementById('input-upload-bundle');
+  const btnUpload    = document.getElementById('btn-upload-restore');
+  const outUpload    = document.getElementById('out-upload');
+  const uploadFname  = document.getElementById('upload-filename');
+  if (inputUpload && btnUpload){
+    inputUpload.addEventListener('change', () => {
+      const f = inputUpload.files[0];
+      if (uploadFname) uploadFname.textContent = f ? f.name : '';
+      btnUpload.disabled = !f;
+    });
+    const uploadModal        = document.getElementById('upload-modal');
+    const uploadModalFname   = document.getElementById('upload-modal-fname');
+    const uploadModalConfirm = document.getElementById('upload-modal-confirm');
+    const uploadModalCancel  = document.getElementById('upload-modal-cancel');
+    const uploadModalStatus  = document.getElementById('upload-modal-status');
+
+    function openUploadModal(f){
+      if (!uploadModal) return;
+      if (uploadModalFname)  uploadModalFname.textContent  = f.name;
+      if (uploadModalStatus) uploadModalStatus.textContent = '';
+      if (uploadModalConfirm) uploadModalConfirm.disabled  = false;
+      if (uploadModalCancel)  uploadModalCancel.disabled   = false;
+      uploadModal.hidden = false;
+      if (uploadModalConfirm) uploadModalConfirm.focus();
+      document.addEventListener('keydown', escUploadCloser);
     }
-  })();
+    function closeUploadModal(){
+      if (!uploadModal) return;
+      uploadModal.hidden = true;
+      document.removeEventListener('keydown', escUploadCloser);
+    }
+    function escUploadCloser(e){ if (e.key === 'Escape') closeUploadModal(); }
+
+    if (uploadModalCancel) uploadModalCancel.addEventListener('click', closeUploadModal);
+    if (uploadModal) uploadModal.addEventListener('click', e => { if (e.target === uploadModal) closeUploadModal(); });
+
+    if (uploadModalConfirm){
+      uploadModalConfirm.addEventListener('click', async () => {
+        const f = inputUpload.files[0];
+        if (!f){ closeUploadModal(); return; }
+        uploadModalConfirm.disabled = true;
+        if (uploadModalCancel) uploadModalCancel.disabled = true;
+        const mb = (f.size / 1024 / 1024).toFixed(1);
+        if (uploadModalStatus) uploadModalStatus.textContent = 'Uploading ' + f.name + ' (' + mb + ' MiB)…';
+        try{
+          const r = await fetch('/cgi-bin/upload_restore_history.sh', {
+            method: 'POST',
+            body: f,
+            headers: {'Content-Type': 'application/octet-stream'},
+            cache: 'no-store'
+          });
+          const t = await r.text();
+          closeUploadModal();
+          if (outUpload){ outUpload.style.display = ''; outUpload.textContent = (t || 'Done.').trim(); }
+        }catch(err){
+          if (uploadModalStatus) uploadModalStatus.textContent = 'Error: ' + err;
+          uploadModalConfirm.disabled = false;
+          if (uploadModalCancel) uploadModalCancel.disabled = false;
+        }finally{
+          btnUpload.disabled = false;
+        }
+      });
+    }
+
+    btnUpload.addEventListener('click', () => {
+      const f = inputUpload.files[0];
+      if (!f) return;
+      openUploadModal(f);
+    });
+  }
 
   // ---- Calibration & Print Report button ----
   const btnReport = document.getElementById('btn-report');
@@ -611,14 +1146,35 @@
   const btnKlipperscreen  = document.getElementById('btn-use-klipperscreen');
   const modePill          = document.getElementById('display-mode-pill');
   const modeHint          = document.getElementById('display-mode-hint');
+  let displayLockedDown = false;
 
   async function loadDisplayMode(){
     try {
-      const r = await fetch('/cgi-bin/get_display_mode.sh', {cache:'no-store'});
-      const mode = r.ok ? (await r.text()).trim() : 'mainsail';
-      applyDisplayMode(mode);
-    } catch(_) {
-      applyDisplayMode('mainsail');
+      const [r, securityResponse] = await Promise.all([
+        fetch('/cgi-bin/get_display_mode.sh', {cache:'no-store'}),
+        fetch('/auth/status', {cache:'no-store'})
+      ]);
+      if (!r.ok || !securityResponse.ok) throw new Error('Could not load display/security mode');
+      const security = await securityResponse.json();
+      displayLockedDown = security.mode === 'lockdown' || security.applied_mode === 'lockdown';
+      const airgapped = security.airgap_enabled || security.touchscreen_locked && security.mode !== 'lockdown';
+      displayLockedDown = displayLockedDown || airgapped;
+      const mode = (await r.text()).trim();
+      if (!['mainsail', 'klipperscreen'].includes(mode)) throw new Error('Invalid display mode response');
+      applyDisplayMode(displayLockedDown ? 'mainsail' : mode);
+      if (displayLockedDown && modeHint) {
+        modeHint.style.display = 'block';
+        modeHint.textContent = airgapped
+          ? 'Air-gapped mode requires PIN-protected Mainsail. Disable air-gapping and reboot to restore your saved display preference.'
+          : 'KlipperScreen is disabled in Lockdown. Change security mode and reboot first.';
+      }
+    } catch(error) {
+      if (btnMainsail) btnMainsail.disabled = true;
+      if (btnKlipperscreen) btnKlipperscreen.disabled = true;
+      if (modeHint) {
+        modeHint.style.display = 'block';
+        modeHint.textContent = error.message;
+      }
     }
   }
 
@@ -634,7 +1190,7 @@
       modePill.style.borderColor = 'var(--success)';
     }
     if (btnMainsail)      { btnMainsail.disabled      = (mode !== 'klipperscreen'); }
-    if (btnKlipperscreen) { btnKlipperscreen.disabled  = (mode === 'klipperscreen'); }
+    if (btnKlipperscreen) { btnKlipperscreen.disabled  = displayLockedDown || (mode === 'klipperscreen'); }
   }
 
   async function setDisplayMode(mode){
@@ -644,16 +1200,20 @@
     if (btnMainsail)      btnMainsail.disabled      = true;
     if (btnKlipperscreen) btnKlipperscreen.disabled  = true;
     try {
-      await fetch('/cgi-bin/set_display_mode.sh', {
+      const response = await fetch('/cgi-bin/set_display_mode.sh', {
         method: 'POST',
         headers: {'Content-Type': 'application/x-www-form-urlencoded',
                   'Content-Length': ('mode=' + mode).length},
         body: 'mode=' + mode,
         cache: 'no-store'
       });
+      const result = await response.json();
+      if (!response.ok || result.status !== 'ok') throw new Error(result.message || 'Display mode was not saved');
       modeHint.textContent = 'Mode saved — rebooting…';
-    } catch(_) {
-      modeHint.textContent = 'Request sent — rebooting…';
+    } catch(error) {
+      modeHint.textContent = error.message;
+      if (btnMainsail) btnMainsail.disabled = false;
+      if (btnKlipperscreen) btnKlipperscreen.disabled = displayLockedDown;
     }
   }
 
@@ -665,5 +1225,44 @@
   }
 
   loadDisplayMode();
+
+  // ---- Reflash Board ----
+  const btnReflashBoard = document.getElementById('btn-reflash-board');
+  const reflashModal    = document.getElementById('reflash-modal');
+  const reflashConfirm  = document.getElementById('reflash-confirm');
+  const reflashCancel   = document.getElementById('reflash-cancel');
+  const reflashStatus   = document.getElementById('reflash-status');
+
+  function openReflashModal(){
+    if (!reflashModal) return;
+    reflashModal.hidden = false;
+    if (reflashStatus)  reflashStatus.textContent = '';
+    if (reflashConfirm) reflashConfirm.disabled = false;
+    if (reflashCancel)  reflashCancel.disabled  = false;
+    if (reflashConfirm) reflashConfirm.focus();
+    document.addEventListener('keydown', escReflashCloser);
+  }
+  function closeReflashModal(){
+    if (!reflashModal) return;
+    reflashModal.hidden = true;
+    document.removeEventListener('keydown', escReflashCloser);
+  }
+  function escReflashCloser(e){ if (e.key === 'Escape') closeReflashModal(); }
+
+  if (reflashCancel) reflashCancel.addEventListener('click', closeReflashModal);
+  if (reflashModal)  reflashModal.addEventListener('click', e => { if (e.target === reflashModal) closeReflashModal(); });
+
+  if (reflashConfirm){
+    reflashConfirm.addEventListener('click', async () => {
+      reflashConfirm.disabled = true;
+      if (reflashCancel) reflashCancel.disabled = true;
+      if (reflashStatus) reflashStatus.textContent = 'Scheduling reflash and rebooting…';
+      try {
+        await fetch('/cgi-bin/reflash_board.sh', { method:'POST', cache:'no-store' });
+      } catch(_) { /* expected — printer reboots mid-request */ }
+    });
+  }
+
+  if (btnReflashBoard) btnReflashBoard.addEventListener('click', openReflashModal);
 })();
 </script>
