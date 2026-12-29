@@ -1,0 +1,24 @@
+[Unit]
+Description=re:3D Digital Twin read-only telemetry
+Wants=moonraker.service
+After=moonraker.service klipper_config.service
+
+[Service]
+User=REPLACE_USER
+WorkingDirectory=/opt/re3d-digital-twin
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ExecStart=/opt/re3d-digital-twin/venv/bin/python -m gateway.os_host
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,72 @@
+name: Publish Digital Twin Update
+
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build and test Digital Twin
+        working-directory: digital-twin
+        run: |
+          npm ci
+          npm test
+          npm run build -- --mode re3d-os
+      - name: Package viewer and Raspberry Pi OS wheels
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 -m pip download --only-binary=:all: \
+            --platform linux_armv7l --python-version 3.11 --implementation cp --abi cp311 \
+            --dest "$RUNNER_TEMP/wheels" -r digital-twin/gateway/requirements.txt
+          python3 - "$RUNNER_TEMP/wheels" <<'PY'
+          from pathlib import Path
+          import sys
+          from tools.build_offline_update import pack_digital_twin
+
+          pack_digital_twin(Path("digital-twin/os-dist"), Path(sys.argv[1]),
+                            Path("re3d-digital-twin.tar.gz"))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: re3d-digital-twin-update
+          path: re3d-digital-twin.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: github.repository == 're3Dprinting/re3D-Klipper-OS'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: re3d-digital-twin-update
+      - name: Publish commit-specific Digital Twin bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="digital-twin-${GITHUB_SHA}"
+          if release=$(gh release view "$tag" --json assets,isDraft); then
+            if ! jq -e '.assets | any(.name == "re3d-digital-twin.tar.gz")' <<< "$release" >/dev/null; then
+              gh release upload "$tag" re3d-digital-twin.tar.gz
+            fi
+            if jq -e '.isDraft' <<< "$release" >/dev/null; then
+              gh release edit "$tag" --draft=false --prerelease --latest=false
+            fi
+          else
+            gh release create "$tag" re3d-digital-twin.tar.gz \
+              --target "$GITHUB_SHA" --title "Digital Twin update ${GITHUB_SHA:0:12}" \
+              --notes "Prebuilt Digital Twin for the re:3D OS updater at ${GITHUB_SHA}." \
+              --prerelease --latest=false
+          fi
