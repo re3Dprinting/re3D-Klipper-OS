@@ -15,6 +15,7 @@
         <input ref="fileInput" type="file" accept=".gcode,.gco,.g,.nc,text/plain" hidden @change="openGcode">
         <button type="button" class="outline-btn" :disabled="jogInFlight" @click="fileInput.click()">Open G-code</button>
         <button class="outline-btn" @click="showSettings=!showSettings">View settings</button>
+        <a v-if="osHosted" class="outline-btn" href="/">Back to Mainsail</a>
       </div>
     </header>
     <div class="content">

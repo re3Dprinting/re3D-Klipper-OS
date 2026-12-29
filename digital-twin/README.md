@@ -4,7 +4,7 @@ A Vue 3 + Vite + Three.js dashboard for remote browsers. New Raspberry Pi images
 
 ## Hosted on re:3D OS
 
-On a new image, open `/digital-twin/` on the same address and port as Mainsail (for example, `https://printer.local/digital-twin/`). It follows the existing printer interface's authentication settings. **Automatic** selects the CAD for the printer's configured profile. The live position is an approximate CAD visualization, not a calibration or clearance check. The viewer can read telemetry and the active print's G-code; it cannot control the printer. Local G-code playback still runs in the browser.
+Select **Digital Twin** in the Mainsail sidebar, or open `/digital-twin/` on the same address and port (for example, `https://printer.local/digital-twin/`). Use **Back to Mainsail** in the Digital Twin header to return to the dashboard. The viewer follows the existing printer interface's authentication settings. **Automatic** selects the CAD for the printer's configured profile. The live position is an approximate CAD visualization, not a calibration or clearance check. The viewer can read telemetry and the active print's G-code; it cannot control the printer. Local G-code playback still runs in the browser.
 
 On an existing re:3D OS printer, run the Configurator's **online update** on a branch with a published Digital Twin bundle, or run its **USB update** with a newer `re3d-os-update.tar`. After the normal updater reboot, open `/digital-twin/`. Online updates install the prebuilt bundle for the exact checked-out commit; if that build has not published yet, the updater stops before changing the running installation. The USB update carries the viewer and Python wheels and does not need internet access. Neither path needs Node.js on the printer.
 
