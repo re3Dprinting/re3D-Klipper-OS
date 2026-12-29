@@ -25,7 +25,10 @@ test('navigation preserves the browser host and scheme, including the loopback k
       assert.equal(result.status, 0, result.stderr);
     }
     run();
-    assert.equal(JSON.parse(fs.readFileSync(navigation))[0].href, '/configurator/');
+    const navigationItems = JSON.parse(fs.readFileSync(navigation));
+    assert.deepEqual(navigationItems.map(({ href, target }) => [href, target]),
+      [['/configurator/', '_self'], ['/digital-twin/', '_self']]);
+    assert.equal(navigationItems[1].title, 'Digital Twin');
     fs.writeFileSync(marker, 'unchanged marker');
     fs.utimesSync(navigation, 946684800, 946684800);
     const modified = fs.statSync(navigation).mtimeMs;
@@ -35,13 +38,14 @@ test('navigation preserves the browser host and scheme, including the loopback k
     for (const old of ['http://localhost:8081/', 'http://192.168.1.20:8081/']) {
       fs.writeFileSync(navigation, JSON.stringify([{ href: old }]));
       run();
-      assert.equal(JSON.parse(fs.readFileSync(navigation))[0].href, '/configurator/');
+      assert.deepEqual(JSON.parse(fs.readFileSync(navigation)), navigationItems);
     }
     assert.deepEqual(fs.readdirSync(theme).sort(), ['.navi.last', 'navi.json']);
     for (const type of ['fff', 'fgf']) {
       const bundled = JSON.parse(fs.readFileSync(path.join(filesystem, 'home', 'pi',
         'printer_data', 'config', 'src', type, '.theme', 'navi.json')));
       assert.equal(bundled[0].href, '/configurator/');
+      assert.deepEqual(bundled[1], navigationItems[1]);
     }
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });

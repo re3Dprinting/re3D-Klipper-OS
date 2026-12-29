@@ -32,6 +32,13 @@ cat >"$TMP" <<JSON
     "position": ${POSITION},
     "target": "${TARGET}",
     "icon": "${ICON_PATH}"
+  },
+  {
+    "title": "Digital Twin",
+    "href": "/digital-twin/",
+    "position": 91,
+    "target": "_self",
+    "icon": "M12,2L3,7V17L12,22L21,17V7L12,2M12,4.3L18,7.6L12,11L6,7.6L12,4.3M5,9.3L11,12.7V19.2L5,15.8V9.3M19,9.3V15.8L13,19.2V12.7L19,9.3Z"
   }
 ]
 JSON
@@ -45,4 +52,4 @@ chmod 0644 "$TMP"
 mv -f "$TMP" "$THEME_DIR/navi.json"
 
 # Optional: write a tiny marker for debugging
-echo "navi.json -> ${URL} ($(date -Is))" | tee "$THEME_DIR/.navi.last"
+echo "navi.json -> ${URL}, /digital-twin/ ($(date -Is))" | tee "$THEME_DIR/.navi.last"
