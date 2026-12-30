@@ -110,6 +110,16 @@ jobs:
       - name: Update CustomPiOS Paths
         run: cd repository/src && ../../CustomPiOS/src/update-custompios-paths
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Test printer web interface proxy
+        working-directory: repository
+        run: |
+          sudo apt-get -o Acquire::Retries=5 install -y nginx
+          RE3D_TEST_NGINX=/usr/sbin/nginx python3 -m unittest tools.test_nginx_interface_auth
+
       - name: Test offline update tooling
         working-directory: repository
         env:
@@ -137,7 +147,7 @@ jobs:
         run: |
           sudo modprobe loop
           cd repository/src
-          sudo bash -x ./build_dist
+          sudo env "PATH=$PATH" bash -x ./build_dist
 
       - name: Move Output
         run: |

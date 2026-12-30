@@ -1,0 +1,15 @@
+node_modules/
+.vite/
+dist/
+desktop-dist/
+os-dist/
+release/**
+!release/**/
+!release/**/*.exe
+desktop/bin/
+desktop/obj/
+.env.local
+.env.*.local
+.venv/
+__pycache__/
+/public/cad/*.glb
