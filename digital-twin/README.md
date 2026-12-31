@@ -8,7 +8,7 @@ Select **Digital Twin** in the Mainsail sidebar, or open `/digital-twin/` on the
 
 On an existing re:3D OS printer, run the Configurator's **online update** on a branch with a published Digital Twin bundle, or run its **USB update** with a newer `re3d-os-update.tar`. After the normal updater reboot, open `/digital-twin/`. Online updates install the prebuilt bundle for the exact checked-out commit; if that build has not published yet, the updater stops before changing the running installation. The USB update carries the viewer and Python wheels and does not need internet access. Neither path needs Node.js on the printer.
 
-For online updates, wait for **Publish Digital Twin Update** to succeed for the selected commit. This workflow runs separately from **Build Image**, so online updates do not wait for the full image or USB build.
+For online updates, wait for **Publish Digital Twin Update** to succeed for the selected commit. It uploads a commit-specific asset to the shared **Digital Twin Update Bundles** prerelease instead of creating a release per commit. This workflow runs separately from **Build Image**, so online updates do not wait for the full image or USB build.
 
 For local Linux image builds, install Node.js 24 and npm on the build host before running the usual CustomPiOS build. From `src`, run `sudo env "PATH=$PATH" bash ./build_dist` after setting up the base image and CustomPiOS paths. The script builds and stages the static viewer; the image installs the pinned Python requirements and enables `re3d-digital-twin.service`. The USB bundle builder packages the viewer and wheels from the completed image.
 

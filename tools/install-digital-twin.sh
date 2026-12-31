@@ -20,7 +20,7 @@ case "$mode" in
     if ! curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
       --retry 2 --connect-timeout 15 --max-time 300 --max-filesize 536870912 \
       --output "$bundle" \
-      "https://github.com/re3Dprinting/re3D-Klipper-OS/releases/download/digital-twin-${revision}/re3d-digital-twin.tar.gz"; then
+      "https://github.com/re3Dprinting/re3D-Klipper-OS/releases/download/digital-twin-updates/re3d-digital-twin-${revision}.tar.gz"; then
       echo "Digital Twin bundle could not be downloaded for ${revision}. Check the 'Publish Digital Twin Update' workflow for that commit, or use a matching USB bundle." >&2
       exit 1
     fi

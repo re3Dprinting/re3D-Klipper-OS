@@ -56,17 +56,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          tag="digital-twin-${GITHUB_SHA}"
-          if release=$(gh release view "$tag" --json assets,isDraft); then
-            if ! jq -e '.assets | any(.name == "re3d-digital-twin.tar.gz")' <<< "$release" >/dev/null; then
-              gh release upload "$tag" re3d-digital-twin.tar.gz
-            fi
-            if jq -e '.isDraft' <<< "$release" >/dev/null; then
-              gh release edit "$tag" --draft=false --prerelease --latest=false
-            fi
-          else
-            gh release create "$tag" re3d-digital-twin.tar.gz \
-              --target "$GITHUB_SHA" --title "Digital Twin update ${GITHUB_SHA:0:12}" \
-              --notes "Prebuilt Digital Twin for the re:3D OS updater at ${GITHUB_SHA}." \
-              --prerelease --latest=false
+          tag="digital-twin-updates"
+          asset="re3d-digital-twin-${GITHUB_SHA}.tar.gz"
+          if ! gh release view "$tag" --json tagName >/dev/null; then
+            gh release create "$tag" \
+              --target "$GITHUB_SHA" --title "Digital Twin Update Bundles" \
+              --notes "Commit-specific bundles for the re:3D OS updater. For manual installation, use the Configurator updater." \
+              --prerelease --latest=false ||
+              gh release view "$tag" --json tagName >/dev/null
+          fi
+          mv re3d-digital-twin.tar.gz "$asset"
+          if ! gh release upload "$tag" "$asset"; then
+            # A rerun may find that this commit's bundle has already been published.
+            assets=$(gh release view "$tag" --json assets --jq '.assets[] | select(.state == "uploaded") | .name')
+            grep -Fxq -- "$asset" <<< "$assets"
           fi
